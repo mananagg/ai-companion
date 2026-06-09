@@ -1,0 +1,10 @@
+# Stage A1 — voice loop (M4 / 16GB defaults). Everything here is swappable.
+sounddevice          # mic capture + PCM playback
+numpy
+faster-whisper       # STT (CTranslate2). Upgrade path: parakeet-mlx
+mlx-lm               # local LLM on Apple Silicon
+pyyaml               # config
+
+# --- optional upgrades (uncomment as you swap engines) ---
+# webrtcvad-wheels   # better VAD than the built-in energy gate
+# kokoro-onnx        # low-latency neural TTS (replaces macOS `say`)
