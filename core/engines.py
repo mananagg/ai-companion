@@ -13,9 +13,35 @@ import threading
 from typing import Iterator, List, Dict
 
 import numpy as np
+import sounddevice as sd
 
 from .interfaces import STTEngine, LLMEngine, TTSEngine, Memory
 from .config import expand
+from .audio import resolve_device, describe_device
+
+# Kokoro model releases live here. Pinned to v1.0 — bump in config if needed.
+_KOKORO_MODEL_URL = (
+    "https://github.com/thewh1teagle/kokoro-onnx/releases/download/"
+    "model-files-v1.0/kokoro-v1.0.onnx"
+)
+_KOKORO_VOICES_URL = (
+    "https://github.com/thewh1teagle/kokoro-onnx/releases/download/"
+    "model-files-v1.0/voices-v1.0.bin"
+)
+
+# Phrases Whisper compulsively emits on near-silent / ambient audio. If the
+# entire transcription is one of these (normalized) we treat the utterance as
+# nothing said. Extend as needed; this is the cheapest fix for the long tail.
+_WHISPER_HALLUCINATIONS = {
+    "", ".", "...", "you", "thank you", "thanks", "thanks for watching",
+    "thanks for watching!", "bye", "bye.", "bye!", "okay", "ok", "uh", "um",
+    "thank you.", "thanks.", "please subscribe", "subscribe",
+}
+
+
+def _looks_like_whisper_hallucination(text: str) -> bool:
+    norm = text.lower().strip().strip(".,!? ")
+    return norm in _WHISPER_HALLUCINATIONS
 
 
 # ----------------------------- STT -----------------------------
@@ -34,10 +60,166 @@ class FasterWhisperSTT(STTEngine):
         )
 
     def transcribe(self, audio: np.ndarray, sample_rate: int) -> str:
+        # Bail on near-silent blips before they ever reach Whisper — they're
+        # the #1 source of "Thank you." / "Bye." hallucinations.
+        if len(audio) / float(sample_rate) < 0.4:
+            return ""
         segments, _ = self.model.transcribe(
-            audio.astype(np.float32), language=self.language, beam_size=1
+            audio.astype(np.float32),
+            language=self.language,
+            beam_size=1,
+            # faster-whisper's built-in silero VAD: drops non-speech regions
+            # inside the clip before transcription. Massive win on noisy mics.
+            vad_filter=True,
+            vad_parameters=dict(min_silence_duration_ms=300),
+            # If Whisper itself thinks a segment is non-speech, trust it.
+            no_speech_threshold=0.6,
+            # Don't carry transcript context across calls; that's what makes
+            # Whisper repeat the same hallucination forever once it gets stuck.
+            condition_on_previous_text=False,
         )
-        return " ".join(seg.text for seg in segments).strip()
+        text = " ".join(seg.text for seg in segments).strip()
+        if _looks_like_whisper_hallucination(text):
+            return ""
+        return text
+
+
+class ParakeetMLXSTT(STTEngine):
+    """NVIDIA Parakeet-TDT via MLX. Runs natively on Apple Silicon and
+    transcribes a 5-second clip in ~50-200 ms on M4 — vs ~500-1000 ms for
+    faster-whisper on CPU. Same audio in, plain text out.
+
+    Implements streaming: frames are fed into transcribe_stream() AS the
+    user is speaking, so when endpointing fires the transcript is already
+    (mostly) done. STT-at-endpoint latency drops to ~50ms instead of ~300ms.
+    """
+
+    supports_streaming = True
+
+    def __init__(self, cfg):
+        from parakeet_mlx import from_pretrained
+        p = cfg.section("stt", "parakeet_mlx")
+        model_name = p.get("model", "mlx-community/parakeet-tdt-0.6b-v3")
+        self.model = from_pretrained(model_name)
+        # Parakeet emits a 16 kHz log-mel; if the mic sample rate ever differs
+        # we'd need to resample. Keep it simple and assert it matches.
+        self._expected_sr = getattr(
+            getattr(self.model, "preprocessor_config", None),
+            "sample_rate", 16000,
+        )
+        # Pre-warm: the first transcribe() pays a one-time MLX kernel
+        # compilation cost (~1 s on M4). Burn it now with a throwaway silent
+        # clip so the user's first real utterance gets the steady-state
+        # ~RTF 0.1 latency instead of the cold ~1.3 s.
+        try:
+            import mlx.core as mx
+            warm = mx.array(np.zeros(self._expected_sr // 2, dtype=np.float32))
+            with self.model.transcribe_stream() as tr:
+                tr.add_audio(warm)
+                _ = tr.result
+        except Exception:
+            pass  # warmup is best-effort; never block startup on it
+
+        # Streaming state — only one stream open at a time. Held across
+        # start_stream / add_frame / end_stream calls.
+        self._stream_ctx = None
+        self._transcriber = None
+        # Streaming batches mic frames internally before flushing to Parakeet.
+        # Parakeet's streaming API has heavy per-call overhead — flushing per
+        # 30 ms frame runs at ~9× real-time (unusable). Flushing per ~500 ms
+        # gives RTF ~0.3 (comfortable) at the cost of ~500 ms granularity in
+        # partial transcripts (we don't surface partials anyway, so no UX hit).
+        self._stream_chunk_ms = int(p.get("stream_chunk_ms", 500))
+        self._stream_chunk_samples = int(
+            self._expected_sr * self._stream_chunk_ms / 1000
+        )
+        # Smaller context_size = faster per-call; default (256,256) is what
+        # the API picks. (64,64) was the empirical sweet spot for live use.
+        self._stream_context_size = tuple(p.get("stream_context_size", [64, 64]))
+        self._stream_buf: list = []
+        self._stream_buf_len = 0
+
+    def transcribe(self, audio: np.ndarray, sample_rate: int) -> str:
+        if len(audio) / float(sample_rate) < 0.4:
+            return ""
+        if sample_rate != self._expected_sr:
+            # Parakeet's preprocessor is fixed-rate. Mic is 16 kHz in our
+            # config so this normally matches. If you change audio.sample_rate
+            # in config.yaml, you'd need to resample here.
+            raise ValueError(
+                f"mic sr={sample_rate} != parakeet sr={self._expected_sr}; "
+                f"set audio.sample_rate: {self._expected_sr} in config.yaml"
+            )
+        import mlx.core as mx
+        # Use the streaming context one-shot: feed the entire utterance, read
+        # the result, exit. Sidesteps transcribe(path) which shells out to
+        # ffmpeg to decode WAVs — we already have raw float32 here, no need.
+        # This is also the on-ramp to true streaming STT (Step 11): we'll
+        # call add_audio() incrementally as mic frames arrive instead.
+        audio_mx = mx.array(audio.astype(np.float32))
+        with self.model.transcribe_stream() as transcriber:
+            transcriber.add_audio(audio_mx)
+            result = transcriber.result
+        text = (getattr(result, "text", "") or "").strip()
+        if _looks_like_whisper_hallucination(text):
+            return ""
+        return text
+
+    # ---- streaming API: transcribe WHILE the user is still speaking ----
+    def start_stream(self) -> None:
+        # Defensive: if a previous stream was abandoned (e.g. exception in the
+        # dialogue loop), close it before opening a new one.
+        if self._stream_ctx is not None:
+            try:
+                self._stream_ctx.__exit__(None, None, None)
+            except Exception:
+                pass
+        self._stream_ctx = self.model.transcribe_stream(
+            context_size=self._stream_context_size,
+        )
+        self._transcriber = self._stream_ctx.__enter__()
+        self._stream_buf = []
+        self._stream_buf_len = 0
+
+    def add_frame(self, frame: np.ndarray) -> None:
+        if self._transcriber is None:
+            return
+        # Cheap: just append to the local buffer. The expensive Parakeet call
+        # only fires when we've accumulated ~stream_chunk_ms of audio.
+        self._stream_buf.append(frame.astype(np.float32))
+        self._stream_buf_len += len(frame)
+        if self._stream_buf_len >= self._stream_chunk_samples:
+            self._flush_stream_buf()
+
+    def _flush_stream_buf(self) -> None:
+        if not self._stream_buf or self._transcriber is None:
+            return
+        import mlx.core as mx
+        chunk = np.concatenate(self._stream_buf)
+        self._transcriber.add_audio(mx.array(chunk))
+        self._stream_buf = []
+        self._stream_buf_len = 0
+
+    def end_stream(self) -> str:
+        if self._transcriber is None:
+            return ""
+        try:
+            # Flush whatever's left in the buffer before reading the final result.
+            self._flush_stream_buf()
+            result = self._transcriber.result
+            text = (getattr(result, "text", "") or "").strip()
+        finally:
+            try:
+                self._stream_ctx.__exit__(None, None, None)
+            except Exception:
+                pass
+            self._stream_ctx = None
+            self._transcriber = None
+            self._stream_buf = []
+            self._stream_buf_len = 0
+        if _looks_like_whisper_hallucination(text):
+            return ""
+        return text
 
 
 # ----------------------------- LLM -----------------------------
@@ -53,6 +235,13 @@ class MLXLLM(LLMEngine):
         from mlx_lm import stream_generate
         from mlx_lm.sample_utils import make_sampler  # <-- version-sensitive
 
+        # IMPORTANT: must be iterated from the thread that owns MLX's GPU
+        # Stream — in practice, the main thread. Calling from a worker raises
+        #   RuntimeError: There is no Stream(gpu, 1) in current thread.
+        # `with mx.stream(mx.gpu):` does NOT fix this; the cache is keyed by
+        # thread and an empty context manager doesn't populate it. The dialogue
+        # layer keeps LLM iteration on main and pushes everything else (synth,
+        # play) to workers. Revisit if mlx-lm exposes a thread-init hook.
         prompt = self.tokenizer.apply_chat_template(
             messages, add_generation_prompt=True, tokenize=False
         )
@@ -75,10 +264,15 @@ class MacSayTTS(TTSEngine):
         self.voice = s.get("voice", "Samantha")
         self.rate = s.get("rate", 190)
 
-    def speak(self, text: str, barge_in: threading.Event) -> None:
+    # `say` has no separate synth step (the subprocess fork *is* the synth),
+    # so synth just normalises text and play_audio does the real work. Means
+    # mac_say can't actually pipeline — that's fine, it's the fallback.
+    def synth(self, text: str):
         text = text.strip()
-        if not text:
-            return
+        return text or None
+
+    def play_audio(self, audio, barge_in: threading.Event) -> None:
+        text = audio
         proc = subprocess.Popen(
             ["say", "-v", self.voice, "-r", str(self.rate), text]
         )
@@ -91,6 +285,117 @@ class MacSayTTS(TTSEngine):
                     proc.kill()
                 return
             time.sleep(0.03)
+
+
+class KokoroTTS(TTSEngine):
+    """Local neural TTS via Kokoro-82M (ONNX runtime). Warm, natural voice —
+    the A1.5 swap from macOS `say`. Synthesises one sentence at a time and
+    plays through sounddevice; aborts playback the moment barge_in fires.
+
+    The dialogue layer already chunks at sentence boundaries, so synth latency
+    is bounded per sentence (typically ~50-250 ms on M4). Upgrade path:
+    Chatterbox/Orpheus for expressive emotion-controlled 'Her'-grade voice.
+    """
+
+    def __init__(self, cfg, aec=None):
+        k = cfg.section("tts", "kokoro")
+        self.voice = k.get("voice", "af_heart")
+        self.speed = float(k.get("speed", 1.0))
+        self.lang = k.get("lang", "en-us")
+
+        # A1.5: pin the output device. Empty string = system default. Substring
+        # match (e.g. "AirPods") finds the right CoreAudio device even when
+        # macOS hasn't auto-promoted it to the system default.
+        self.output_device = resolve_device(k.get("output_device", ""), "output")
+        print(f"[ audio out: {describe_device(self.output_device, 'output')} ]")
+
+        # A1.5: optional acoustic echo cancellation. When wired, every played
+        # sentence is also pushed (resampled to the AEC sample rate) into the
+        # canceller's reference queue so the mic can subtract our own voice.
+        self.aec = aec
+
+        model_path = expand(k.get(
+            "model_path", "~/.ai-companion/models/kokoro-v1.0.onnx"))
+        voices_path = expand(k.get(
+            "voices_path", "~/.ai-companion/models/voices-v1.0.bin"))
+
+        for path, url in (
+            (model_path, _KOKORO_MODEL_URL),
+            (voices_path, _KOKORO_VOICES_URL),
+        ):
+            if not os.path.exists(path):
+                raise FileNotFoundError(
+                    "Kokoro model file missing:\n  "
+                    f"{path}\n"
+                    "One-time download:\n"
+                    f"  mkdir -p {os.path.dirname(path)}\n"
+                    f"  curl -L -o {path} \\\n    {url}\n"
+                    "Or flip tts.engine back to mac_say in config.yaml."
+                )
+
+        # Import here so the dependency only loads when this engine is selected.
+        from kokoro_onnx import Kokoro
+        self.kokoro = Kokoro(model_path, voices_path)
+        # Pre-warm: the first synth call pays a one-shot ONNX graph cost
+        # (~300-800 ms on M4). Burn it now so the user doesn't feel it on the
+        # first reply. Throwaway result.
+        try:
+            self.kokoro.create(".", voice=self.voice, speed=self.speed, lang=self.lang)
+        except Exception:
+            pass  # warm-up is best-effort; never block startup on it
+
+    def synth(self, text: str):
+        """Run the model. Returns (samples, sample_rate) or None for empty
+        input. Called from a worker thread by the pipelined dialogue, so the
+        next sentence's audio is ready by the time the current one finishes."""
+        text = text.strip()
+        if not text:
+            return None
+        samples, sr = self.kokoro.create(
+            text, voice=self.voice, speed=self.speed, lang=self.lang
+        )
+        return (samples, sr)
+
+    def play_audio(self, audio, barge_in: threading.Event) -> None:
+        samples, sr = audio
+        # Feed AEC reference *before* playback starts. The reference queue is
+        # then drained one frame per captured mic frame; speex's adaptive
+        # filter handles the speaker→air→mic delay (~50-250 ms) as long as
+        # filter_length is set big enough. See config audio.aec.filter_length_ms.
+        if self.aec is not None:
+            ref = self._resample_for_aec(samples, int(sr))
+            self.aec.feed_reference(ref)
+        sd.play(samples, sr, device=self.output_device)
+        # Poll for barge-in. Using duration as the loop bound avoids depending
+        # on sd.get_stream() which behaves differently across versions.
+        duration = len(samples) / float(sr)
+        start = time.time()
+        while time.time() - start < duration:
+            if barge_in.is_set():
+                sd.stop()
+                # Drop any reference samples we'd queued for the now-cancelled
+                # tail of this sentence — otherwise the mic callback would
+                # try to "cancel" them from the user's voice that's actually
+                # being captured next.
+                if self.aec is not None:
+                    self.aec.reset()
+                return
+            time.sleep(0.03)
+        sd.wait()  # ensure the tail flushes cleanly
+
+    def _resample_for_aec(self, samples: np.ndarray, src_sr: int) -> np.ndarray:
+        """Kokoro emits 24 kHz; AEC works at the mic rate (16 kHz). One-shot
+        polyphase resample — quality is fine for AEC reference (the filter
+        just needs the spectral content, not pristine playback fidelity)."""
+        target_sr = self.aec.sample_rate
+        if src_sr == target_sr:
+            return samples.astype(np.float32, copy=False)
+        from scipy.signal import resample_poly
+        from math import gcd
+        g = gcd(int(src_sr), int(target_sr))
+        up = target_sr // g
+        down = src_sr // g
+        return resample_poly(samples, up, down).astype(np.float32)
 
 
 # ----------------------------- Memory -----------------------------

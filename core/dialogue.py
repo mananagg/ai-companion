@@ -4,11 +4,18 @@ A1 ships StreamingPipelineEngine: a concurrent pipeline that starts speaking
 each sentence as soon as the LLM produces it (so it talks before the full
 answer exists) and aborts instantly when the user barges in.
 
+A1.5: the pipeline is now *producer/consumer*. A worker thread runs the LLM
+stream, splits into sentences, and synthesises each — pushing audio onto a
+small bounded queue. The main thread drains the queue and plays. While
+sentence N is playing, sentence N+1 is already being synthesised. Net effect:
+the inter-sentence gap collapses and the voice stops sounding chopped.
+
 FullDuplexEngine is the placeholder for the real frontier — a PersonaPlex /
 Moshi-class speech-to-speech model that listens and speaks at the same time.
 It implements the SAME interface, so it drops in without changing anything
 above it.
 """
+import queue
 import re
 import threading
 import time
@@ -16,7 +23,22 @@ from typing import List, Tuple
 
 from .interfaces import DialogueEngine, STTEngine, LLMEngine, TTSEngine, Memory
 
-_SENTENCE_END = re.compile(r"(.+?[\.\!\?\n]+)", re.DOTALL)
+# Chunk boundary regex. We flush on commas / colons / semicolons too so a
+# leading disfluency ("Mhm, …" / "Hmm — …") goes straight to TTS instead of
+# waiting for the full sentence end. That short first chunk is the latency-
+# hiding device: the user hears the AI start speaking *immediately*, while
+# the rest of the response is still being generated. Newlines also flush.
+_SENTENCE_END = re.compile(r"(.+?[\.\!\?\,\;\:\n\-—]+)", re.DOTALL)
+
+# Stage directions (*sigh*, *no response*) and markdown emphasis (_word_, `code`)
+# leaked into the LLM's spoken output read terribly: Kokoro literally says
+# "asterisk no response asterisk". Strip them before they reach the voice path.
+# We do NOT modify the text we save to memory — only what gets synthesised.
+_UNSPEAKABLE = re.compile(r"\*[^*\n]*\*+|_[^_\n]+_|`[^`\n]+`")
+
+# Sentinel placed on the audio queue when the producer is done. Distinct object
+# so it can't collide with any legitimate (samples, sr) tuple.
+_PRODUCER_DONE = object()
 
 
 def _flush_sentences(buf: str) -> Tuple[List[str], str]:
@@ -29,9 +51,15 @@ def _flush_sentences(buf: str) -> Tuple[List[str], str]:
     return sentences, buf[last:]
 
 
+def _strip_unspeakable(text: str) -> str:
+    """Strip stage-direction / markdown noise from a sentence before TTS."""
+    return _UNSPEAKABLE.sub("", text).strip()
+
+
 class StreamingPipelineEngine(DialogueEngine):
     def __init__(self, mic, stt: STTEngine, llm: LLMEngine,
-                 tts: TTSEngine, memory: Memory, persona: str, sample_rate: int):
+                 tts: TTSEngine, memory: Memory, persona: str, sample_rate: int,
+                 half_duplex: bool = True):
         self.mic = mic
         self.stt = stt
         self.llm = llm
@@ -39,10 +67,15 @@ class StreamingPipelineEngine(DialogueEngine):
         self.memory = memory
         self.persona = persona
         self.sr = sample_rate
+        # A1.5: half_duplex=True suppresses mic during TTS to break the
+        # AI-voice-loops-back feedback path. Re-enable spoken barge-in in A2
+        # once we have echo cancellation.
+        self.half_duplex = half_duplex
 
     def run(self) -> None:
         self.mic.start()
-        print("\n[ listening — speak naturally, Ctrl+C to quit ]\n")
+        mode = "half-duplex" if self.half_duplex else "barge-in"
+        print(f"\n[ listening ({mode}) — speak naturally, Ctrl+C to quit ]\n")
         try:
             while True:
                 self._one_turn()
@@ -52,8 +85,7 @@ class StreamingPipelineEngine(DialogueEngine):
             self.mic.stop()
 
     def _one_turn(self):
-        audio = self.mic.listen_utterance()
-        text = self.stt.transcribe(audio, self.sr)
+        text = self._listen_and_transcribe()
         if not text:
             return
         print(f"you> {text}")
@@ -62,33 +94,138 @@ class StreamingPipelineEngine(DialogueEngine):
         messages = [{"role": "system", "content": self.persona}] + self.memory.history()
 
         barge = self.mic.user_speaking
-        barge.clear()  # ignore the tail of the user's own utterance
-        speak_start = time.time()
+        # Start the AI's turn from a clean mic state — drop the user's trailing
+        # frames and reset the barge-in debounce so we don't carry noise over.
+        self.mic.resume()
+        if self.half_duplex:
+            self.mic.suppress()           # fallback for laptop-speaker setups
+        else:
+            self.mic.tts_started()        # raise VAD threshold while AI talks
 
-        full, buf = "", ""
-        interrupted = False
-        print("ai > ", end="", flush=True)
-        for piece in self.llm.stream(messages):
-            full += piece
-            buf += piece
-            print(piece, end="", flush=True)
-            sentences, buf = _flush_sentences(buf)
-            for s in sentences:
-                if self._barged(barge, speak_start):
-                    interrupted = True
-                    break
-                self.tts.speak(s, barge)
-                if barge.is_set():
-                    interrupted = True
-                    break
-            if interrupted:
-                break
+        try:
+            full = self._generate_and_speak(messages, barge, label="ai > ")
+            # Backstop: small models (Qwen-3B, Llama-3.2-3B) sometimes ignore
+            # the persona's "no stage directions" rule and reply with only
+            # `*silence*` / `*no response*` — strips empty, would have been
+            # silent. Re-prompt them once with a corrective system message
+            # and play THAT instead. Keeps both in memory for transparency.
+            if not _strip_unspeakable(full).strip():
+                print("[ retry: reply was empty ]")
+                retry_messages = messages + [
+                    {"role": "assistant", "content": full.strip() or "*silence*"},
+                    {"role": "system", "content": (
+                        "Your previous reply was empty — only a stage "
+                        "direction or asterisks. That's not a reply. Now "
+                        "answer in plain spoken words. No asterisks. No "
+                        "descriptions of action or silence. Just say "
+                        "something brief and human."
+                    )},
+                ]
+                full_retry = self._generate_and_speak(
+                    retry_messages, barge, label="ai*> "
+                )
+                full = (full + "\n" + full_retry).strip()
+        finally:
+            # Always reset: lifts any suppression, drops AI-voice echo, clears
+            # debounce, and pops the mic out of TTS-active mode.
+            self.mic.tts_stopped()
+            self.mic.resume()
 
-        if not interrupted and buf.strip():
-            self.tts.speak(buf.strip(), barge)
-
-        print()
         self.memory.append("assistant", full.strip())
+
+    def _listen_and_transcribe(self) -> str:
+        """Capture one user utterance and transcribe it.
+
+        Streaming path (Parakeet & friends): STT runs WHILE the user is
+        speaking, so when endpointing fires the transcript is already ready —
+        STT-at-endpoint latency drops from ~300ms to ~50ms. Falls back to
+        batch transcribe for non-streaming engines (faster-whisper).
+        """
+        if getattr(self.stt, "supports_streaming", False):
+            self.stt.start_stream()
+            self.mic.listen_utterance(
+                on_frame=self.stt.add_frame,
+                on_reset=lambda: (self.stt.end_stream(), self.stt.start_stream()),
+            )
+            return self.stt.end_stream()
+        # Non-streaming fallback: collect then transcribe.
+        audio = self.mic.listen_utterance()
+        return self.stt.transcribe(audio, self.sr)
+
+    def _generate_and_speak(self, messages, barge, label: str = "ai > ") -> str:
+        """Run one LLM stream → sentence split → synth → play through the
+        three-thread pipeline. Returns the raw LLM output (pre-strip) so the
+        caller can decide whether to retry on empty.
+
+        Three-thread pipeline so first-audio-out is bounded by LLM-time only:
+          main thread:   LLM stream → split sentences → push sentence_q
+          synth worker:  sentence_q → strip → synth → push audio_q
+          play worker:   audio_q → play_audio (blocks)
+        MLX stays on main (per-thread Stream cache); synth (ONNX) and play
+        (sounddevice) are thread-safe so they parallelise cleanly.
+        """
+        speak_start = time.time()
+        sentence_q: "queue.Queue" = queue.Queue(maxsize=10)
+        audio_q: "queue.Queue" = queue.Queue(maxsize=2)
+        state = {"interrupted": False}
+
+        def synth_worker():
+            try:
+                while True:
+                    s = sentence_q.get()
+                    if s is _PRODUCER_DONE:
+                        break
+                    if state["interrupted"]:
+                        continue
+                    spoken = _strip_unspeakable(s)
+                    if not spoken:
+                        continue
+                    artifact = self.tts.synth(spoken)
+                    if artifact is not None and not state["interrupted"]:
+                        audio_q.put(artifact)
+            finally:
+                audio_q.put(_PRODUCER_DONE)
+
+        def play_worker():
+            while True:
+                item = audio_q.get()
+                if item is _PRODUCER_DONE:
+                    return
+                if state["interrupted"]:
+                    continue
+                self.tts.play_audio(item, barge)
+                if not self.half_duplex and self._barged(barge, speak_start):
+                    state["interrupted"] = True
+
+        sw = threading.Thread(target=synth_worker, daemon=True)
+        pw = threading.Thread(target=play_worker, daemon=True)
+        sw.start()
+        pw.start()
+
+        full = ""
+        buf = ""
+        try:
+            print(label, end="", flush=True)
+            for piece in self.llm.stream(messages):
+                if state["interrupted"]:
+                    break
+                full += piece
+                buf += piece
+                print(piece, end="", flush=True)
+                sentences, buf = _flush_sentences(buf)
+                for s in sentences:
+                    if state["interrupted"]:
+                        break
+                    sentence_q.put(s)
+            tail = buf.strip()
+            if tail and not state["interrupted"]:
+                sentence_q.put(tail)
+        finally:
+            sentence_q.put(_PRODUCER_DONE)
+            pw.join(timeout=15.0)
+            sw.join(timeout=2.0)
+            print()
+        return full
 
     @staticmethod
     def _barged(barge: threading.Event, speak_start: float) -> bool:

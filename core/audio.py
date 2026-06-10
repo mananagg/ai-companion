@@ -3,6 +3,14 @@ live 'is the user talking right now?' signal used for barge-in.
 
 The VAD here is a simple energy gate so it runs with zero extra deps on day
 one. Swap in silero-vad or webrtcvad later behind the same `is_speech()` call.
+
+A1.5 half-duplex `suppress()` gate: kept as a fallback for setups without AEC.
+
+A1.5 acoustic echo cancellation: `EchoCanceller` (Speex DSP) subtracts the
+AI's own voice (fed in as a reference signal by KokoroTTS) from the captured
+mic audio so the system works with laptop speakers — no headphones required.
+The same shared instance is wired to BOTH ends of the audio path, in the
+factory.
 """
 import collections
 import threading
@@ -11,26 +19,162 @@ import numpy as np
 import sounddevice as sd
 
 
+class EchoCanceller:
+    """Thin wrapper around speexdsp's acoustic echo canceller.
+
+    The AI's voice plays through the speakers and bleeds into the mic. Without
+    AEC, that bleed gets either (a) transcribed as phantom input or (b) trips
+    self-barge-in. AEC fixes it by subtracting a predicted echo (the played
+    signal passed through an adaptive estimate of the room/device impulse
+    response) from the captured signal.
+
+    Pipeline:
+      KokoroTTS.play_audio(): feed_reference(samples)   ← the audio we play
+      Microphone._on_audio():    process(captured)      ← removes the echo
+    Single shared instance, created in factory, injected into both ends.
+    """
+
+    def __init__(self, frame_size: int, filter_length: int, sample_rate: int):
+        # Imported here so the dep is only required when AEC is actually used.
+        from speexdsp import EchoCanceller as _Speex
+        self.frame_size = frame_size
+        self.sample_rate = sample_rate
+        self._aec = _Speex.create(frame_size, filter_length, sample_rate)
+        # Reference queue holds float32 frames (frame_size each) at sample_rate.
+        # KokoroTTS pushes whole sentences worth at play time; mic callback
+        # drains one frame per captured frame. Bounded to keep memory finite
+        # if TTS gets way ahead — drops oldest. ~2 s at 16 kHz / 256-sample
+        # frames is plenty for the speex filter's working window.
+        self._ref_q: "collections.deque[np.ndarray]" = collections.deque(maxlen=128)
+        self._lock = threading.Lock()
+
+    def feed_reference(self, samples_at_sr: np.ndarray) -> None:
+        """Queue reference frames at the canceller's sample rate. Caller is
+        responsible for resampling Kokoro's 24 kHz output to our 16 kHz mic
+        rate before calling (see KokoroTTS._resample_for_aec)."""
+        if samples_at_sr is None or len(samples_at_sr) == 0:
+            return
+        if samples_at_sr.dtype != np.float32:
+            samples_at_sr = samples_at_sr.astype(np.float32)
+        n = self.frame_size
+        with self._lock:
+            for i in range(0, len(samples_at_sr), n):
+                chunk = samples_at_sr[i:i + n]
+                if len(chunk) < n:
+                    chunk = np.concatenate(
+                        [chunk, np.zeros(n - len(chunk), dtype=np.float32)]
+                    )
+                self._ref_q.append(chunk)
+
+    def process(self, captured: np.ndarray) -> np.ndarray:
+        """Apply AEC to one captured frame, ONLY when reference audio is
+        queued (i.e. the AI is currently speaking). When the queue is empty
+        we pass the captured frame through unchanged.
+
+        Why: Speex's adaptive filter learns the room's echo response while it
+        sees reference + capture. Once converged, running process() with a
+        SILENT reference and a LOUD capture (= user speaking, no TTS) makes
+        the filter aggressively subtract part of the user's voice as if it
+        were echo it had learned to cancel. Net effect: user speech gets
+        eaten partway through long utterances. Bypass-when-no-ref keeps the
+        cancellation honest — only active while there's something to cancel."""
+        if len(captured) != self.frame_size:
+            # Frame size mismatch — return original; caller should keep frame
+            # sizes consistent. We avoid raising so a config drift doesn't
+            # kill the audio thread.
+            return captured
+        with self._lock:
+            ref = self._ref_q.popleft() if self._ref_q else None
+        if ref is None:
+            return captured  # no AI audio playing → no echo to cancel
+        cap_i16 = (np.clip(captured, -1.0, 1.0) * 32767).astype(np.int16)
+        ref_i16 = (np.clip(ref,      -1.0, 1.0) * 32767).astype(np.int16)
+        cleaned_bytes = self._aec.process(cap_i16.tobytes(), ref_i16.tobytes())
+        cleaned = np.frombuffer(cleaned_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+        return cleaned
+
+    def reset(self) -> None:
+        """Drop any pending reference frames. Called at turn boundaries so
+        a previous turn's TTS tail doesn't pollute the next turn's capture."""
+        with self._lock:
+            self._ref_q.clear()
+
+
+def resolve_device(name_substr: str, kind: str):
+    """Find a sounddevice device by case-insensitive substring on its name.
+    kind ∈ {'input', 'output'}. Returns the device index, or None (== system
+    default) when name_substr is empty/None. Raises with a helpful list if
+    no match. This is why AirPods stop being a mystery."""
+    if not name_substr:
+        return None
+    channels_key = "max_input_channels" if kind == "input" else "max_output_channels"
+    devices = sd.query_devices()
+    needle = name_substr.lower()
+    for i, d in enumerate(devices):
+        if d.get(channels_key, 0) > 0 and needle in d["name"].lower():
+            return i
+    available = ", ".join(
+        d["name"] for d in devices if d.get(channels_key, 0) > 0
+    )
+    raise RuntimeError(
+        f"No {kind} device matching '{name_substr}'. Available: {available}"
+    )
+
+
+def describe_device(index, kind: str) -> str:
+    """Pretty-print whichever device a (possibly None) index resolves to."""
+    if index is None:
+        try:
+            default = sd.default.device
+            idx = default[0 if kind == "input" else 1] if isinstance(default, (list, tuple)) else default
+            if idx is not None and idx >= 0:
+                return f"{sd.query_devices(idx)['name']} (system default)"
+        except Exception:
+            pass
+        return "system default"
+    return sd.query_devices(index)["name"]
+
+
 class Microphone:
-    def __init__(self, cfg):
+    def __init__(self, cfg, aec: "EchoCanceller | None" = None):
         a = cfg.section("audio")
         self.sr = a.get("sample_rate", 16000)
         self.frame_ms = a.get("frame_ms", 30)
         self.frame_len = int(self.sr * self.frame_ms / 1000)
-        self.energy_threshold = a.get("vad_energy_threshold", 0.012)
-        self.silence_ms_to_end = a.get("silence_ms_to_end", 700)
+        self.energy_threshold = a.get("vad_energy_threshold", 0.02)
+        # During TTS, even with AEC the AI's voice leaves a small residual on
+        # the cleaned signal. Multiply the threshold so only an actual user
+        # voice (clearly louder than the residual) trips barge-in. Restored
+        # to the normal threshold the moment TTS stops.
+        self.tts_threshold_mul = a.get("vad_tts_threshold_mul", 2.0)
+        self.silence_ms_to_end = a.get("silence_ms_to_end", 500)
         self.min_speech_ms = a.get("min_speech_ms", 250)
+        # Debounce barge-in: require this many ms of sustained loud frames
+        # before we declare the user is talking over the AI. Stops a single
+        # noisy frame (click, breath, residual echo burst) from killing the reply.
+        self.barge_in_min_ms = a.get("barge_in_min_ms", 300)
+        self._barge_frames_needed = max(1, int(self.barge_in_min_ms / self.frame_ms))
+        self.input_device = resolve_device(a.get("input_device", ""), "input")
+        # Optional AEC. When present, every captured frame is cleaned before
+        # the energy gate looks at it — so the AI's own voice through the
+        # speakers doesn't trip the VAD as 'user speaking'.
+        self.aec = aec
 
         self._frames = collections.deque(maxlen=200)  # rolling recent frames
         self._lock = threading.Lock()
         self._stream = None
         self._user_speaking = threading.Event()
+        self._suppress_input = threading.Event()
+        self._tts_active = threading.Event()  # raises VAD threshold while AI talks
+        self._loud_run = 0  # consecutive loud-frame counter for debounce
 
     # ---- lifecycle ----
     def start(self):
+        print(f"[ audio in : {describe_device(self.input_device, 'input')} ]")
         self._stream = sd.InputStream(
             samplerate=self.sr, channels=1, dtype="float32",
             blocksize=self.frame_len, callback=self._on_audio,
+            device=self.input_device,
         )
         self._stream.start()
 
@@ -39,20 +183,68 @@ class Microphone:
             self._stream.stop()
             self._stream.close()
 
+    # ---- half-duplex gate (A1.5 opt-in fallback for speakers w/o AEC) ----
+    def suppress(self):
+        """Drop incoming frames + clear the speaking flag. Use while the AI
+        is talking so its own voice doesn't loop back as input. Only needed
+        when output bleeds into the mic (laptop speakers + no AEC); with
+        AirPods or other isolated audio the debounced barge-in is enough."""
+        self._suppress_input.set()
+        self._user_speaking.clear()
+        self._loud_run = 0
+        with self._lock:
+            self._frames.clear()
+
+    def resume(self):
+        """Lift the gate. Discard anything captured while suppressed (would
+        be the tail of the AI's own voice through the mic)."""
+        with self._lock:
+            self._frames.clear()
+        self._user_speaking.clear()
+        self._loud_run = 0
+        if self.aec is not None:
+            self.aec.reset()  # drop any leftover reference frames between turns
+        self._suppress_input.clear()
+
     # ---- callback feeds frames + maintains the live speaking flag ----
     def _on_audio(self, indata, frames, time_info, status):
+        if self._suppress_input.is_set():
+            return  # half-duplex: AI is speaking, ignore everything we hear
         frame = indata[:, 0].copy()
+        # Echo-cancel BEFORE the energy gate sees it. If AEC isn't wired,
+        # this is a no-op.
+        if self.aec is not None:
+            frame = self.aec.process(frame)
         speaking = self.is_speech(frame)
+        # Debounced 'user is speaking' flag — only flips True after a sustained
+        # run of loud frames, so a click or a tiny echo doesn't trip barge-in.
         if speaking:
-            self._user_speaking.set()
+            self._loud_run += 1
+            if self._loud_run >= self._barge_frames_needed:
+                self._user_speaking.set()
         else:
+            self._loud_run = 0
             self._user_speaking.clear()
         with self._lock:
             self._frames.append((frame, speaking))
 
     def is_speech(self, frame: np.ndarray) -> bool:
         rms = float(np.sqrt(np.mean(np.square(frame))) + 1e-9)
-        return rms > self.energy_threshold
+        threshold = self.energy_threshold
+        if self._tts_active.is_set():
+            threshold *= self.tts_threshold_mul
+        return rms > threshold
+
+    def tts_started(self) -> None:
+        """Tell the mic the AI is about to speak. Raises the VAD threshold so
+        AEC residual doesn't trip barge-in on its own; sustained loud user
+        speech still wins."""
+        self._tts_active.set()
+
+    def tts_stopped(self) -> None:
+        """Restore normal sensitivity once the AI is done talking."""
+        self._tts_active.clear()
+        self._loud_run = 0
 
     @property
     def user_speaking(self) -> threading.Event:
@@ -60,9 +252,17 @@ class Microphone:
         return self._user_speaking
 
     # ---- capture one full utterance (blocking) ----
-    def listen_utterance(self) -> np.ndarray:
+    def listen_utterance(self, on_frame=None, on_reset=None) -> np.ndarray:
         """Wait for speech to start, collect until a trailing silence, return
-        the float32 audio of the utterance."""
+        the float32 audio of the utterance.
+
+        on_frame(frame): called for each speech frame as it's collected. Used
+            by streaming STT to transcribe in real time — the moment endpoint
+            fires, the transcript is already (mostly) ready.
+        on_reset(): called when an utterance turns out to be a blip (too short
+            to be real speech) and we wipe and start over. Lets streaming STT
+            reset its internal state so noise doesn't leak into the next turn.
+        """
         silence_frames_to_end = int(self.silence_ms_to_end / self.frame_ms)
         min_speech_frames = int(self.min_speech_ms / self.frame_ms)
 
@@ -81,9 +281,15 @@ class Microphone:
                     in_speech = True
                     collected = [frame]
                     trailing_silence = 0
+                    if on_frame is not None:
+                        try: on_frame(frame)
+                        except Exception: pass
                 # else: keep waiting for speech to begin
             else:
                 collected.append(frame)
+                if on_frame is not None:
+                    try: on_frame(frame)
+                    except Exception: pass
                 if speaking:
                     trailing_silence = 0
                 else:
@@ -94,6 +300,9 @@ class Microphone:
                         # too short — treat as a blip, reset
                         in_speech = False
                         collected = []
+                        if on_reset is not None:
+                            try: on_reset()
+                            except Exception: pass
 
     def _pop_next_frame(self):
         with self._lock:

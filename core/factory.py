@@ -1,15 +1,20 @@
 """Builds the running system from config. Engines are looked up by name in
 registries, so adding/swapping an implementation is a one-line registry entry
 plus a config change — never edits to the dialogue logic."""
+import inspect
+
 from .config import Config
-from .audio import Microphone
+from .audio import Microphone, EchoCanceller
 from .personality import load_persona
-from .engines import FasterWhisperSTT, MLXLLM, MacSayTTS, SimpleMemory
+from .engines import (
+    FasterWhisperSTT, ParakeetMLXSTT,
+    MLXLLM, MacSayTTS, KokoroTTS, SimpleMemory,
+)
 from .dialogue import StreamingPipelineEngine, FullDuplexEngine
 
-STT_REGISTRY = {"faster_whisper": FasterWhisperSTT}
+STT_REGISTRY = {"faster_whisper": FasterWhisperSTT, "parakeet_mlx": ParakeetMLXSTT}
 LLM_REGISTRY = {"mlx": MLXLLM}
-TTS_REGISTRY = {"mac_say": MacSayTTS}
+TTS_REGISTRY = {"mac_say": MacSayTTS, "kokoro": KokoroTTS}
 MEMORY_REGISTRY = {"simple": SimpleMemory}
 DIALOGUE_REGISTRY = {
     "streaming_pipeline": StreamingPipelineEngine,
@@ -25,14 +30,61 @@ def _pick(registry, name, kind):
     return registry[name]
 
 
+def _build_aec(cfg: Config):
+    """Build the shared EchoCanceller, or None if disabled / unavailable.
+    AEC is what lets the system work without headphones — without it, the AI's
+    own voice through laptop speakers loops back into the mic."""
+    aec_cfg = cfg.section("audio", "aec")
+    if not aec_cfg.get("enabled", True):
+        print("[ aec : disabled in config ]")
+        return None
+    sr = cfg.get("audio", "sample_rate", default=16000)
+    frame_ms = cfg.get("audio", "frame_ms", default=30)
+    frame_size = int(sr * frame_ms / 1000)
+    # Filter length = max echo delay AEC can model. Laptop speaker → mic
+    # roundtrip is ~50-150 ms; Bluetooth/AirPods can hit 200-300 ms. We
+    # default generously (256 ms) so the adaptive filter doesn't run out of
+    # working window.
+    filter_length_ms = aec_cfg.get("filter_length_ms", 256)
+    filter_length = int(sr * filter_length_ms / 1000)
+    try:
+        aec = EchoCanceller(frame_size, filter_length, sr)
+        print(f"[ aec : speex, frame={frame_ms}ms, filter={filter_length_ms}ms ]")
+        return aec
+    except ImportError:
+        print("[ aec : speexdsp not installed — running without it. "
+              "`brew install speexdsp && pip install speexdsp` to enable. ]")
+        return None
+
+
+def _build_tts(cfg: Config, aec):
+    """Build TTS, passing aec only to engines whose constructor accepts it.
+    Keeps engines that can't feed reference (e.g. MacSayTTS) signature-clean."""
+    tts_cls = _pick(TTS_REGISTRY, cfg.get("tts", "engine"), "TTS")
+    if "aec" in inspect.signature(tts_cls).parameters:
+        return tts_cls(cfg, aec=aec)
+    return tts_cls(cfg)
+
+
 def build_dialogue(cfg: Config):
+    aec = _build_aec(cfg)
     stt = _pick(STT_REGISTRY, cfg.get("stt", "engine"), "STT")(cfg)
     llm = _pick(LLM_REGISTRY, cfg.get("llm", "engine"), "LLM")(cfg)
-    tts = _pick(TTS_REGISTRY, cfg.get("tts", "engine"), "TTS")(cfg)
+    tts = _build_tts(cfg, aec)
     memory = _pick(MEMORY_REGISTRY, cfg.get("memory", "engine"), "memory")(cfg)
     persona = load_persona()
-    mic = Microphone(cfg)
+    mic = Microphone(cfg, aec=aec)
     sr = cfg.get("audio", "sample_rate", default=16000)
 
     dialogue_cls = _pick(DIALOGUE_REGISTRY, cfg.get("dialogue", "engine"), "dialogue")
-    return dialogue_cls(mic, stt, llm, tts, memory, persona, sr)
+    # half_duplex behaviour auto-adapts unless the user explicitly sets it:
+    #   AEC available     → barge-in (spoken interrupt works on cleaned signal)
+    #   AEC unavailable   → half-duplex (mic muted during TTS; lose interrupt,
+    #                       but no feedback hell on laptop speakers)
+    # Explicit config value always wins.
+    half_duplex_cfg = cfg.get("audio", "half_duplex_during_tts", default=None)
+    half_duplex = (aec is None) if half_duplex_cfg is None else half_duplex_cfg
+    return dialogue_cls(
+        mic, stt, llm, tts, memory, persona, sr,
+        half_duplex=half_duplex,
+    )

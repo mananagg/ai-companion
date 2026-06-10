@@ -8,9 +8,32 @@ import numpy as np
 
 
 class STTEngine(ABC):
+    # Subclasses set True if they implement start_stream/add_frame/end_stream.
+    # Dialogue checks this and picks the streaming path when available.
+    supports_streaming: bool = False
+
     @abstractmethod
     def transcribe(self, audio: np.ndarray, sample_rate: int) -> str:
-        """Blocking. Float32 mono audio in [-1, 1] -> text."""
+        """Blocking, one-shot. Float32 mono audio in [-1, 1] -> text.
+        Always implemented; used as the non-streaming fallback."""
+
+    # ---- optional streaming API ----
+    # Streaming lets STT transcribe WHILE the user is still speaking, so by
+    # the time endpointing fires there's no STT latency left to pay. Default
+    # implementations are no-ops; non-streaming engines (e.g. faster-whisper)
+    # leave them alone and the dialogue layer falls back to transcribe().
+    def start_stream(self) -> None:
+        """Begin a streaming session. Frames will arrive via add_frame()."""
+        pass
+
+    def add_frame(self, frame: np.ndarray) -> None:
+        """Push one captured frame into the live transcription. Called from
+        the dialogue main thread as the mic collects speech frames."""
+        pass
+
+    def end_stream(self) -> str:
+        """Close the session and return the final transcript."""
+        return ""
 
 
 class LLMEngine(ABC):
@@ -21,10 +44,32 @@ class LLMEngine(ABC):
 
 
 class TTSEngine(ABC):
+    """Split into synth + play_audio so the dialogue layer can pipeline:
+    synthesize sentence N+1 while sentence N is still playing. Engines that
+    can't separate them (e.g. a fork-and-go `say` subprocess) implement them
+    trivially — `synth` returns a token, `play_audio` does the real work."""
+
     @abstractmethod
+    def synth(self, text: str):
+        """Synthesize `text` into an opaque artifact (audio buffer, text token,
+        whatever the engine needs). Return None for empty / unspeakable input.
+        The dialogue layer passes the returned value straight back to
+        play_audio() — it never inspects it."""
+
+    @abstractmethod
+    def play_audio(self, audio, barge_in: threading.Event) -> None:
+        """Blocking. Play the artifact returned by synth(). Must abort promptly
+        if barge_in is set (the user started talking over it)."""
+
     def speak(self, text: str, barge_in: threading.Event) -> None:
-        """Blocking speak of one chunk. Must abort promptly if barge_in is set
-        (the user started talking over it)."""
+        """Convenience: synth + play in one call. Pipelined dialogues won't
+        use this; non-pipelined or simple paths can."""
+        if barge_in.is_set():
+            return
+        audio = self.synth(text)
+        if audio is None or barge_in.is_set():
+            return
+        self.play_audio(audio, barge_in)
 
 
 class Memory(ABC):

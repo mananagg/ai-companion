@@ -1,10 +1,14 @@
-# Stage A1 — voice loop (M4 / 16GB defaults). Everything here is swappable.
+# Stage A1+A1.5 — voice loop (M4 / 16GB defaults). Everything here is swappable.
 sounddevice          # mic capture + PCM playback
 numpy
-faster-whisper       # STT (CTranslate2). Upgrade path: parakeet-mlx
+scipy                # signal resampling (Kokoro 24kHz → mic 16kHz for AEC reference)
+faster-whisper       # STT (CTranslate2). Used as fallback / accuracy mode.
+parakeet-mlx         # STT (MLX-native). 5-10× faster than CPU whisper on M4.
 mlx-lm               # local LLM on Apple Silicon
 pyyaml               # config
+kokoro-onnx          # A1.5 neural TTS (warm, low-latency). Replaces macOS `say`.
+speexdsp             # A1.5 acoustic echo cancellation (requires `brew install speexdsp`)
 
 # --- optional upgrades (uncomment as you swap engines) ---
-# webrtcvad-wheels   # better VAD than the built-in energy gate
-# kokoro-onnx        # low-latency neural TTS (replaces macOS `say`)
+# webrtcvad-wheels   # alternative VAD; silero-vad is the better upgrade (via torch)
+# chatterbox-tts     # expressive 'Her'-grade TTS w/ emotion control (later)

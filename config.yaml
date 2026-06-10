@@ -1,5 +1,5 @@
 # ============================================================
-#  AI Companion — Stage A1 config
+#  AI Companion — Stage A1 / A1.5 config
 #  PRINCIPLE: behavior is config-driven. No model names or
 #  logic are hardcoded in Python. Swap engines here, not in code.
 # ============================================================
@@ -8,31 +8,68 @@ dialogue:
   engine: streaming_pipeline     # streaming_pipeline | full_duplex (future PersonaPlex/Moshi-class)
 
 stt:
-  engine: faster_whisper
+  engine: parakeet_mlx           # parakeet_mlx (MLX-native, ~5-10x faster) | faster_whisper (CPU fallback)
+  parakeet_mlx:
+    # 0.6B TDT v3. Triggers a ~600MB download on first run.
+    model: mlx-community/parakeet-tdt-0.6b-v3
   faster_whisper:
-    model: small.en              # tiny.en | base.en | small.en  (sized for M4 16GB)
+    # tiny.en | base.en | small.en. Kept as a fallback when MLX STT can't load.
+    model: base.en
     compute_type: int8
     language: en
 
 llm:
   engine: mlx
   mlx:
-    model: mlx-community/Llama-3.2-3B-Instruct-4bit   # dev default; product is hardware-adaptive
-    max_tokens: 400
+    # Qwen2.5-3B-Instruct: same RAM footprint as Llama-3.2-3B, noticeably better
+    # at following nuanced persona instructions (greetings, no stage directions,
+    # short replies). Triggers a ~2GB download on first run. Cutoff: Oct 2024.
+    # Swap back to mlx-community/Llama-3.2-3B-Instruct-4bit if you want the
+    # earlier behaviour.
+    model: mlx-community/Qwen2.5-3B-Instruct-4bit
+    max_tokens: 200              # short replies feel like conversation; persona enforces tone
     temperature: 0.7
 
 tts:
-  engine: mac_say                # mac_say (zero-dep, day-one) | kokoro | chatterbox (future)
+  engine: kokoro                 # mac_say (zero-dep fallback) | kokoro (A1.5 neural) | chatterbox (future)
+  kokoro:
+    # Kokoro-82M ONNX. Voices: af_heart (A, the Her swap) | af_bella | af_nicole | bf_emma (UK) | ...
+    # Full list: https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md
+    voice: af_heart
+    speed: 1.0
+    lang: en-us
+    model_path: ~/.ai-companion/models/kokoro-v1.0.onnx
+    voices_path: ~/.ai-companion/models/voices-v1.0.bin
+    # Optional. Substring match against CoreAudio device names (e.g. "AirPods",
+    # "MacBook", "USB Audio"). Empty == system default. Startup logs the pick.
+    output_device: ""
   mac_say:
-    voice: Samantha              # the Her nod. run `say -v ?` to list installed voices
+    voice: Samantha              # robotic but zero-dep; flip back if Kokoro breaks
     rate: 190
 
 audio:
   sample_rate: 16000
   frame_ms: 30
-  vad_energy_threshold: 0.012    # simple energy VAD; swap for silero/webrtcvad later
-  silence_ms_to_end: 700         # how long of a pause ends your turn
+  vad_energy_threshold: 0.02     # raise if it triggers on bleed/noise, lower if it misses quiet speech
+  vad_tts_threshold_mul: 2.0     # multiply VAD threshold while the AI is speaking — residual echo after AEC needs to be both LOUD and SUSTAINED to count as a real barge-in
+  silence_ms_to_end: 700         # how long of a pause ends your turn. Natural speech has 200-500ms pauses ("um", thinking) — anything <600ms chops you mid-thought. The disfluency / first-chunk hide is what makes the AI FEEL fast, not aggressive endpointing.
   min_speech_ms: 250             # ignore blips shorter than this
+  barge_in_min_ms: 300           # debounce barge-in (sustained ms of loud frames needed). Higher = harder for echo bursts to trip
+  input_device: ""               # same substring match as output_device; empty = system default
+  # Acoustic echo cancellation (Speex DSP). Subtracts the AI's voice from
+  # the mic so laptop speakers work without feedback. Requires:
+  #   brew install speexdsp && pip install speexdsp
+  # If the speexdsp lib isn't present, factory logs a warning and runs
+  # without — fall back to half_duplex_during_tts below if you need it.
+  aec:
+    enabled: true
+    # Max echo delay AEC can model. 512 ms gives the adaptive filter more
+    # working window for loud speaker playback. Drop to 256 if AEC feels
+    # overaggressive on your quiet speech.
+    filter_length_ms: 512
+  # Leave commented to auto-adapt: barge-in when AEC is available, half-duplex
+  # when it isn't. Uncomment to force one mode regardless of AEC state.
+  # half_duplex_during_tts: false
 
 memory:
   engine: simple
