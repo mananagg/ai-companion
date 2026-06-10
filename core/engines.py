@@ -6,6 +6,7 @@ NOTE: the mlx-lm API shifts between versions; if generation errors on import
 or call, check the installed mlx-lm version and adjust the two marked lines.
 """
 import os
+import re
 import time
 import json
 import subprocess
@@ -332,6 +333,19 @@ class KokoroTTS(TTSEngine):
         # canceller's reference queue so the mic can subtract our own voice.
         self.aec = aec
 
+        # Kokoro's G2P letter-spells vowel-less tokens ("Hmm" → "aitch em em",
+        # like an acronym). Map disfluencies to speakable spellings just
+        # before synth; memory/transcript keep the original text. Overridable
+        # in config (tts.kokoro.pronunciations).
+        prons = k.get("pronunciations") or {
+            "hmm": "hum", "hm": "hum", "mhm": "uh-huh",
+            "mmm": "um", "mm": "um",
+        }
+        self._pron_subs = [
+            (re.compile(rf"\b{re.escape(str(word))}\b", re.IGNORECASE), str(say))
+            for word, say in prons.items()
+        ]
+
         model_path = expand(k.get(
             "model_path", "~/.ai-companion/models/kokoro-v1.0.onnx"))
         voices_path = expand(k.get(
@@ -363,15 +377,29 @@ class KokoroTTS(TTSEngine):
             pass  # warm-up is best-effort; never block startup on it
 
     def synth(self, text: str):
-        """Run the model. Returns (samples, sample_rate) or None for empty
-        input. Called from a worker thread by the pipelined dialogue, so the
-        next sentence's audio is ready by the time the current one finishes."""
-        text = text.strip()
+        """Run the model. Returns (samples, sample_rate) or None for empty /
+        unspeakable input. Called from a worker thread by the pipelined
+        dialogue, so the next sentence's audio is ready by the time the
+        current one finishes."""
+        text = (text or "").strip()
         if not text:
             return None
-        samples, sr = self.kokoro.create(
-            text, voice=self.voice, speed=self.speed, lang=self.lang
-        )
+        for pat, say in self._pron_subs:
+            text = pat.sub(say, text)
+        # Kokoro crashes ("need at least one array to concatenate") on chunks
+        # that produce zero phonemes — bare numbers, stray punctuation, link
+        # debris. If there's nothing alphabetic, there's nothing to say.
+        if not re.search(r"[A-Za-z]", text):
+            return None
+        try:
+            samples, sr = self.kokoro.create(
+                text, voice=self.voice, speed=self.speed, lang=self.lang
+            )
+        except Exception as e:
+            print(f"[ tts: synth failed on {text[:40]!r}: {e} ]")
+            return None
+        if samples is None or len(samples) == 0:
+            return None
         return (samples, sr)
 
     def play_audio(self, audio, barge_in: threading.Event) -> None:

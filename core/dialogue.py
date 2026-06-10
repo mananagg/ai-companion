@@ -36,6 +36,12 @@ _SENTENCE_END = re.compile(r"(.+?[\.\!\?\,\;\:\n\-—]+)", re.DOTALL)
 # "asterisk no response asterisk". Strip them before they reach the voice path.
 # We do NOT modify the text we save to memory — only what gets synthesised.
 _UNSPEAKABLE = re.compile(r"\*[^*\n]*\*+|_[^_\n]+_|`[^`\n]+`")
+# Markdown structure the model produces after web results, despite the
+# persona: [label](url) links, bare URLs, numbered/bulleted list prefixes.
+# Spoken form keeps the label, drops the plumbing.
+_MD_LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
+_BARE_URL = re.compile(r"https?://\S+")
+_LIST_PREFIX = re.compile(r"^\s*(?:[-*•]|\d+[\.)])\s+", re.MULTILINE)
 
 # Sentinel placed on the audio queue when the producer is done. Distinct object
 # so it can't collide with any legitimate (samples, sr) tuple.
@@ -53,8 +59,13 @@ def _flush_sentences(buf: str) -> Tuple[List[str], str]:
 
 
 def _strip_unspeakable(text: str) -> str:
-    """Strip stage-direction / markdown noise from a sentence before TTS."""
-    return _UNSPEAKABLE.sub("", text).strip()
+    """Strip stage-direction / markdown noise from a sentence before TTS.
+    Links keep their label ([OECD Report](url) → OECD Report); raw URLs and
+    list markers disappear entirely."""
+    text = _MD_LINK.sub(r"\1", text or "")
+    text = _BARE_URL.sub("", text)
+    text = _LIST_PREFIX.sub("", text)
+    return _UNSPEAKABLE.sub("", text).strip(" :\n\t")
 
 
 _TOOL_CALL_BLOCK = re.compile(r"<tool_call>.*?(?:</tool_call>|$)", re.DOTALL)
@@ -398,8 +409,21 @@ class StreamingPipelineEngine(DialogueEngine):
                 sentence_q.put(tail)
         finally:
             sentence_q.put(_PRODUCER_DONE)
-            pw.join(timeout=15.0)
-            sw.join(timeout=2.0)
+            sw.join(timeout=60.0)
+            # CRITICAL: block until playback actually finishes. The old 15s
+            # cap returned mid-playback on long replies; the caller then
+            # unmuted the mic while the AI was still talking, its own speech
+            # came back as the next "user" turn, and it held a conversation
+            # with itself. Generous cap only as a wedge-guard — and if we do
+            # bail, kill the audio rather than unmute over it.
+            pw.join(timeout=300.0)
+            if pw.is_alive():
+                try:
+                    import sounddevice as _sd
+                    _sd.stop()
+                except Exception:
+                    pass
+                pw.join(timeout=5.0)
             print()
         return full
 

@@ -44,6 +44,15 @@ tts:
     # Optional. Substring match against CoreAudio device names (e.g. "AirPods",
     # "MacBook", "USB Audio"). Empty == system default. Startup logs the pick.
     output_device: ""
+    # Kokoro's G2P letter-spells vowel-less tokens ("Hmm" → "aitch em em").
+    # Spoken substitutions applied at synth time only; transcript/memory keep
+    # the original text. Add entries if you hear another word spelled out.
+    pronunciations:
+      hmm: hum
+      hm: hum
+      mhm: uh-huh
+      mmm: um
+      mm: um
   mac_say:
     voice: Samantha              # robotic but zero-dep; flip back if Kokoro breaks
     rate: 190
