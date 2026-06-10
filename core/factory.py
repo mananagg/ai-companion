@@ -67,6 +67,32 @@ def _build_tts(cfg: Config, aec):
     return tts_cls(cfg)
 
 
+def _build_agent(cfg: Config):
+    """A3: the gated tool layer. Cage first — SecurityPolicy + AuditLog wrap
+    every tool; the registry is the capability allowlist (config opt-in)."""
+    a = cfg.section("agent")
+    if not a.get("enabled", True):
+        print("[ agent: disabled in config ]")
+        return None
+    from .config import expand
+    from .security import SecurityPolicy
+    from .audit import AuditLog
+    from .tools import build_registry
+    from .agent import AgentLoop
+    import os
+    workspace = expand(a.get("workspace", "~/.ai-companion/workspace"))
+    os.makedirs(workspace, exist_ok=True)
+    policy = SecurityPolicy(workspace=workspace)
+    audit = AuditLog(a.get("audit_log", "~/.ai-companion/audit.log"))
+    ok, msg = audit.verify()
+    if not ok:
+        print(f"[ agent: ⚠ AUDIT LOG TAMPER CHECK FAILED — {msg} ]")
+    registry = build_registry(cfg)
+    print(f"[ agent: tools={registry.names()} workspace={workspace} ]")
+    return AgentLoop(registry, policy, audit,
+                     max_rounds=int(a.get("max_tool_rounds", 4)))
+
+
 def build_dialogue(cfg: Config):
     aec = _build_aec(cfg)
     stt = _pick(STT_REGISTRY, cfg.get("stt", "engine"), "STT")(cfg)
@@ -76,6 +102,7 @@ def build_dialogue(cfg: Config):
     persona = load_persona()
     mic = Microphone(cfg, aec=aec)
     sr = cfg.get("audio", "sample_rate", default=16000)
+    agent = _build_agent(cfg)
 
     dialogue_cls = _pick(DIALOGUE_REGISTRY, cfg.get("dialogue", "engine"), "dialogue")
     # half_duplex behaviour auto-adapts unless the user explicitly sets it:
@@ -87,5 +114,5 @@ def build_dialogue(cfg: Config):
     half_duplex = (aec is None) if half_duplex_cfg is None else half_duplex_cfg
     return dialogue_cls(
         mic, stt, llm, tts, memory, persona, sr,
-        half_duplex=half_duplex,
+        half_duplex=half_duplex, agent=agent,
     )

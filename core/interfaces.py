@@ -44,9 +44,12 @@ class STTEngine(ABC):
 
 class LLMEngine(ABC):
     @abstractmethod
-    def stream(self, messages: List[Dict[str, str]]) -> Iterator[str]:
+    def stream(self, messages: List[Dict[str, str]],
+               tools: list | None = None) -> Iterator[str]:
         """Yield tokens/pieces as they generate, so we can speak before the
-        full answer exists."""
+        full answer exists. `tools` is an optional list of OpenAI-style
+        function schemas; engines that support native tool-calling render
+        them into the chat template, others may ignore them."""
 
 
 class TTSEngine(ABC):

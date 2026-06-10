@@ -243,7 +243,8 @@ class MLXLLM(LLMEngine):
         self.temperature = m.get("temperature", 0.7)
         self.model, self.tokenizer = load(m.get("model"))
 
-    def stream(self, messages: List[Dict[str, str]]) -> Iterator[str]:
+    def stream(self, messages: List[Dict[str, str]],
+               tools: list | None = None) -> Iterator[str]:
         from mlx_lm import stream_generate
         from mlx_lm.sample_utils import make_sampler  # <-- version-sensitive
 
@@ -254,8 +255,13 @@ class MLXLLM(LLMEngine):
         # thread and an empty context manager doesn't populate it. The dialogue
         # layer keeps LLM iteration on main and pushes everything else (synth,
         # play) to workers. Revisit if mlx-lm exposes a thread-init hook.
+        #
+        # `tools`: Qwen2.5's chat template natively renders OpenAI-style
+        # function schemas and the model emits <tool_call>{...}</tool_call>.
+        # Passing tools=None keeps the plain-chat path identical to before.
         prompt = self.tokenizer.apply_chat_template(
-            messages, add_generation_prompt=True, tokenize=False
+            messages, add_generation_prompt=True, tokenize=False,
+            tools=tools or None,
         )
         sampler = make_sampler(temp=self.temperature)
         for resp in stream_generate(

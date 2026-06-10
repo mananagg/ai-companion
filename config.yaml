@@ -73,6 +73,24 @@ audio:
   # when it isn't. Uncomment to force one mode regardless of AEC state.
   # half_duplex_during_tts: false
 
+# ---- Stage A3: agentic actions ----
+# Security model (ABSOLUTE, per blueprint §8.7): hard denylist on sensitive
+# zones (keychain, ssh, browser data, password managers — enforced in
+# core/security.py, NOT trusted to the model), capability allowlist below,
+# confirm-before-harm via spoken yes, tamper-evident audit log.
+agent:
+  enabled: true
+  workspace: ~/.ai-companion/workspace   # the agent's sandbox; writes here run freely
+  audit_log: ~/.ai-companion/audit.log   # hash-chained record of every tool call
+  max_tool_rounds: 4                     # cap on tool-call → result → tool-call loops per turn
+  tools:                                 # capability allowlist — tools are opt-in
+    web_search:
+      enabled: true
+      max_results: 5
+    fetch_page:
+      enabled: true
+      max_chars: 4000                    # cap page text so it fits the 7B context
+
 memory:
   engine: sqlite                 # simple (JSON, legacy) | sqlite (A2)
   sqlite:

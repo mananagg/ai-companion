@@ -15,6 +15,7 @@ Moshi-class speech-to-speech model that listens and speaks at the same time.
 It implements the SAME interface, so it drops in without changing anything
 above it.
 """
+import json
 import queue
 import re
 import threading
@@ -54,6 +55,15 @@ def _flush_sentences(buf: str) -> Tuple[List[str], str]:
 def _strip_unspeakable(text: str) -> str:
     """Strip stage-direction / markdown noise from a sentence before TTS."""
     return _UNSPEAKABLE.sub("", text).strip()
+
+
+_TOOL_CALL_BLOCK = re.compile(r"<tool_call>.*?(?:</tool_call>|$)", re.DOTALL)
+
+
+def _strip_tool_calls(text: str) -> str:
+    """Remove tool-call machinery from a reply — it's protocol, not speech,
+    and must never reach TTS or conversational memory."""
+    return _TOOL_CALL_BLOCK.sub("", text or "").strip()
 
 
 # Words that, when an utterance ENDS on them, signal the user is mid-thought
@@ -96,7 +106,7 @@ def _looks_incomplete(text: str) -> bool:
 class StreamingPipelineEngine(DialogueEngine):
     def __init__(self, mic, stt: STTEngine, llm: LLMEngine,
                  tts: TTSEngine, memory: Memory, persona: str, sample_rate: int,
-                 half_duplex: bool = True):
+                 half_duplex: bool = True, agent=None):
         self.mic = mic
         self.stt = stt
         self.llm = llm
@@ -108,6 +118,12 @@ class StreamingPipelineEngine(DialogueEngine):
         # AI-voice-loops-back feedback path. Re-enable spoken barge-in in A2
         # once we have echo cancellation.
         self.half_duplex = half_duplex
+        # A3: gated tool execution (AgentLoop). None = plain conversation.
+        self.agent = agent
+        if agent is not None:
+            # The confirm channel: destructive/sensitive actions get asked
+            # out loud and proceed only on a spoken yes.
+            agent.confirm = self._spoken_confirm
 
     def run(self) -> None:
         self.mic.start()
@@ -175,13 +191,12 @@ class StreamingPipelineEngine(DialogueEngine):
             self.mic.tts_started()        # raise VAD threshold while AI talks
 
         try:
-            full = self._generate_and_speak(messages, barge, label="ai > ")
-            # Backstop: small models (Qwen-3B, Llama-3.2-3B) sometimes ignore
-            # the persona's "no stage directions" rule and reply with only
-            # `*silence*` / `*no response*` — strips empty, would have been
-            # silent. Re-prompt them once with a corrective system message
-            # and play THAT instead. Keeps both in memory for transparency.
-            if not _strip_unspeakable(full).strip():
+            full = self._run_rounds(messages, barge)
+            # Backstop: small models sometimes ignore the persona's "no stage
+            # directions" rule and reply with only `*silence*` — strips empty,
+            # would have been silent. Re-prompt once with a corrective system
+            # message and play THAT instead.
+            if not _strip_unspeakable(_strip_tool_calls(full)).strip():
                 print("[ retry: reply was empty ]")
                 retry_messages = messages + [
                     {"role": "assistant", "content": full.strip() or "*silence*"},
@@ -204,9 +219,9 @@ class StreamingPipelineEngine(DialogueEngine):
             self.mic.resume()
 
         # Store the *speakable* assistant text only — what the user actually
-        # heard. Raw `*silence*` stage directions don't get persisted into
-        # memory, so they can't come back as few-shot poison via recall.
-        speakable = _strip_unspeakable(full).strip()
+        # heard. Stage directions and tool-call machinery don't get persisted
+        # into memory, so they can't come back as few-shot poison via recall.
+        speakable = _strip_unspeakable(_strip_tool_calls(full)).strip()
         if speakable:
             self.memory.append("assistant", speakable)
 
@@ -234,7 +249,65 @@ class StreamingPipelineEngine(DialogueEngine):
         audio = self.mic.listen_utterance()
         return self.stt.transcribe(audio, self.sr)
 
-    def _generate_and_speak(self, messages, barge, label: str = "ai > ") -> str:
+    def _run_rounds(self, messages, barge) -> str:
+        """Generate-with-tools loop (A3). Each round: stream a reply (spoken
+        text plays as usual; <tool_call> blocks are silenced), then if the
+        model requested tools, execute them through the gated AgentLoop and
+        feed results back for another round. Bounded by agent.max_rounds so
+        a confused model can't spin forever."""
+        from .agent import parse_tool_calls
+
+        tools = self.agent.llm_schemas() if self.agent else None
+        spoken_all = []
+        max_rounds = self.agent.max_rounds if self.agent else 1
+
+        for _ in range(max_rounds):
+            full = self._generate_and_speak(messages, barge,
+                                            label="ai > ", tools=tools)
+            spoken_all.append(_strip_tool_calls(full))
+            calls = parse_tool_calls(full) if self.agent else []
+            if not calls:
+                break
+            # Feed the model's own (raw) turn back, then each tool result.
+            messages = messages + [{"role": "assistant", "content": full}]
+            for c in calls:
+                print(f"[ tool: {c['name']}({json.dumps(c['arguments'])[:120]}) ]")
+                result = self.agent.execute(c["name"], c["arguments"])
+                messages.append({
+                    "role": "tool",
+                    "name": c["name"],
+                    "content": result,
+                })
+        return "\n".join(s for s in spoken_all if s).strip()
+
+    def _spoken_confirm(self, prompt: str) -> bool:
+        """Confirm-before-harm, voice-first: speak the question, listen for
+        one utterance, accept only an explicit yes. Anything ambiguous is a
+        no — fail closed."""
+        print(f"[ confirm? ] {prompt}")
+        artifact = self.tts.synth(prompt)
+        if artifact is not None:
+            self.tts.play_audio(artifact, threading.Event())
+        # Reopen the mic for the answer (we're mid-AI-turn, so it's gated).
+        self.mic.tts_stopped()
+        self.mic.resume()
+        try:
+            answer = (self._listen_and_transcribe() or "").lower()
+        finally:
+            if self.half_duplex:
+                self.mic.suppress()
+            else:
+                self.mic.tts_started()
+        print(f"you> {answer}")
+        yes = ("yes", "yeah", "yep", "sure", "go ahead", "do it", "confirm",
+               "okay", "ok")
+        no_words = ("no", "don't", "stop", "cancel", "nope", "never")
+        if any(w in answer for w in no_words):
+            return False
+        return any(w in answer for w in yes)
+
+    def _generate_and_speak(self, messages, barge, label: str = "ai > ",
+                            tools=None) -> str:
         """Run one LLM stream → sentence split → synth → play through the
         three-thread pipeline. Returns the raw LLM output (pre-strip) so the
         caller can decide whether to retry on empty.
@@ -286,6 +359,7 @@ class StreamingPipelineEngine(DialogueEngine):
 
         full = ""
         buf = ""
+        tool_mode = False  # once a <tool_call> starts, nothing more is spoken
         # Mid-stream abort: if the model produces a substantial run of
         # text that is ENTIRELY stage directions, kill the stream early
         # instead of letting it generate 50 lines of *silence*. Retry
@@ -293,12 +367,23 @@ class StreamingPipelineEngine(DialogueEngine):
         STAGE_LOOP_THRESHOLD = 100  # ~20-30 tokens
         try:
             print(label, end="", flush=True)
-            for piece in self.llm.stream(messages):
+            for piece in self.llm.stream(messages, tools=tools):
                 if state["interrupted"]:
                     break
                 full += piece
                 buf += piece
                 print(piece, end="", flush=True)
+                # Tool calls are protocol, not speech. The model may say a
+                # lead-in sentence first ("Let me check.") — that gets spoken;
+                # from the moment the tag appears, the rest stays silent.
+                if not tool_mode and "<tool_call>" in full:
+                    tool_mode = True
+                    buf = buf.split("<tool_call>")[0]
+                    if buf.strip():
+                        sentence_q.put(buf.strip())
+                    buf = ""
+                if tool_mode:
+                    continue
                 if (len(full) > STAGE_LOOP_THRESHOLD
                         and not _strip_unspeakable(full).strip()):
                     print(" [abort: stage-direction loop]", flush=True)
@@ -309,7 +394,7 @@ class StreamingPipelineEngine(DialogueEngine):
                         break
                     sentence_q.put(s)
             tail = buf.strip()
-            if tail and not state["interrupted"]:
+            if tail and not state["interrupted"] and not tool_mode:
                 sentence_q.put(tail)
         finally:
             sentence_q.put(_PRODUCER_DONE)
