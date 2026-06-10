@@ -200,6 +200,18 @@ class ParakeetMLXSTT(STTEngine):
         self._stream_buf = []
         self._stream_buf_len = 0
 
+    def partial_text(self) -> str:
+        """Transcript so far, mid-stream. Flushes the pending frame buffer
+        first so the very latest words are included, then reads the live
+        result. Cheap enough to call at each endpoint check (~once/700ms)."""
+        if self._transcriber is None:
+            return ""
+        try:
+            self._flush_stream_buf()
+            return (getattr(self._transcriber.result, "text", "") or "").strip()
+        except Exception:
+            return ""
+
     def end_stream(self) -> str:
         if self._transcriber is None:
             return ""
@@ -404,8 +416,13 @@ class SimpleMemory(Memory):
     encrypted store + vector recall (see blueprint §8.3 and §8.7)."""
 
     def __init__(self, cfg):
-        self.path = expand(cfg.get("memory", "path",
-                                   default="~/.ai-companion/memory.json"))
+        # A2 nested under memory.simple.path; old top-level memory.path kept
+        # as a fallback so any user-customised configs don't break silently.
+        self.path = expand(
+            cfg.get("memory", "simple", "path", default=None)
+            or cfg.get("memory", "path",
+                       default="~/.ai-companion/memory.json")
+        )
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         self._msgs: List[Dict[str, str]] = []
         if os.path.exists(self.path):

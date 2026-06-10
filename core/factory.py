@@ -10,12 +10,13 @@ from .engines import (
     FasterWhisperSTT, ParakeetMLXSTT,
     MLXLLM, MacSayTTS, KokoroTTS, SimpleMemory,
 )
+from .memory import SQLiteMemory
 from .dialogue import StreamingPipelineEngine, FullDuplexEngine
 
 STT_REGISTRY = {"faster_whisper": FasterWhisperSTT, "parakeet_mlx": ParakeetMLXSTT}
 LLM_REGISTRY = {"mlx": MLXLLM}
 TTS_REGISTRY = {"mac_say": MacSayTTS, "kokoro": KokoroTTS}
-MEMORY_REGISTRY = {"simple": SimpleMemory}
+MEMORY_REGISTRY = {"simple": SimpleMemory, "sqlite": SQLiteMemory}
 DIALOGUE_REGISTRY = {
     "streaming_pipeline": StreamingPipelineEngine,
     "full_duplex": FullDuplexEngine,

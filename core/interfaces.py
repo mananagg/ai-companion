@@ -31,6 +31,12 @@ class STTEngine(ABC):
         the dialogue main thread as the mic collects speech frames."""
         pass
 
+    def partial_text(self) -> str:
+        """Best-effort transcript SO FAR, mid-stream. Used for semantic
+        endpointing (decide whether the user is mid-thought). Empty string
+        if the engine can't produce partials."""
+        return ""
+
     def end_stream(self) -> str:
         """Close the session and return the final transcript."""
         return ""
@@ -75,11 +81,24 @@ class TTSEngine(ABC):
 class Memory(ABC):
     @abstractmethod
     def history(self) -> List[Dict[str, str]]:
-        ...
+        """All turns in chronological order. Legacy shape; for new code prefer
+        recent_turns() so context size stays bounded."""
 
     @abstractmethod
     def append(self, role: str, content: str) -> None:
-        ...
+        """Record one user/assistant turn."""
+
+    # ---- A2 additions: explicit recency + semantic recall ----
+    # Default implementations are intentionally cheap so SimpleMemory keeps
+    # working — SQLiteMemory overrides both with SQL + numpy.
+    def recent_turns(self, n: int = 10) -> List[Dict[str, str]]:
+        """Most recent n turns in chronological order. Default = tail of history()."""
+        return self.history()[-n:]
+
+    def relevant_turns(self, query: str, k: int = 5) -> List[Dict[str, str]]:
+        """Top-K turns most semantically similar to `query`. Default returns
+        nothing — only engines with an embedding index implement real recall."""
+        return []
 
 
 class DialogueEngine(ABC):

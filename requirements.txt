@@ -4,6 +4,7 @@ numpy
 scipy                # signal resampling (Kokoro 24kHz → mic 16kHz for AEC reference)
 faster-whisper       # STT (CTranslate2). Used as fallback / accuracy mode.
 parakeet-mlx         # STT (MLX-native). 5-10× faster than CPU whisper on M4.
+sentence-transformers # A2 embeddings for vector recall (all-MiniLM-L6-v2, dim 384)
 mlx-lm               # local LLM on Apple Silicon
 pyyaml               # config
 kokoro-onnx          # A1.5 neural TTS (warm, low-latency). Replaces macOS `say`.

@@ -56,6 +56,43 @@ def _strip_unspeakable(text: str) -> str:
     return _UNSPEAKABLE.sub("", text).strip()
 
 
+# Words that, when an utterance ENDS on them, signal the user is mid-thought
+# (a pause to think, not a finished turn). Used by semantic endpointing to
+# grant extended patience instead of cutting them off. Fillers, dangling
+# conjunctions, prepositions, articles, and incomplete verb/pronoun phrases.
+_CONTINUATION_WORDS = {
+    # fillers
+    "uh", "um", "umm", "uhh", "er", "erm", "hmm", "like", "well",
+    # conjunctions
+    "and", "but", "or", "so", "because", "cause", "cuz", "though", "although",
+    "while", "since", "yet",
+    # prepositions / articles / determiners
+    "the", "a", "an", "to", "of", "for", "with", "without", "about", "at",
+    "in", "on", "by", "from", "into", "onto", "this", "that", "these", "those",
+    "my", "your", "his", "her", "their", "our", "its",
+    # pronouns / aux verbs / incomplete phrases
+    "i", "i'm", "im", "we", "you", "it", "is", "are", "was", "were", "be",
+    "been", "have", "has", "had", "will", "would", "should", "could", "can",
+    "do", "does", "did", "want", "need", "going", "gonna", "trying", "thinking",
+    "if", "when", "what", "which", "who", "how", "than", "then",
+}
+
+
+def _looks_incomplete(text: str) -> bool:
+    """True if the transcript looks like the user paused mid-thought rather
+    than finishing. Heuristic: ends on a continuation word, OR ends on a
+    comma, OR has no terminal punctuation and is very short."""
+    t = (text or "").strip()
+    if not t:
+        return False  # nothing transcribed — let normal endpoint fire
+    if t[-1] in ",":
+        return True
+    last_word = re.sub(r"[^\w']", "", t.split()[-1].lower())
+    if last_word in _CONTINUATION_WORDS:
+        return True
+    return False
+
+
 class StreamingPipelineEngine(DialogueEngine):
     def __init__(self, mic, stt: STTEngine, llm: LLMEngine,
                  tts: TTSEngine, memory: Memory, persona: str, sample_rate: int,
@@ -91,7 +128,42 @@ class StreamingPipelineEngine(DialogueEngine):
         print(f"you> {text}")
         self.memory.append("user", text)
 
-        messages = [{"role": "system", "content": self.persona}] + self.memory.history()
+        # A2: compose context from recent flow + semantically-relevant past
+        # instead of stuffing the whole history every turn.
+        #   recent   : last N turns — short-term coherence
+        #   relevant : top-K vector-similar past turns — long-term recall
+        # Dedupe relevant against recent so we don't repeat the same line.
+        recent = self.memory.recent_turns()
+        relevant = self.memory.relevant_turns(text)
+        recent_keys = {(r["role"], r["content"]) for r in recent}
+        relevant = [r for r in relevant if (r["role"], r["content"]) not in recent_keys]
+
+        system_content = self.persona
+
+        # Durable facts about the user — ALWAYS in context (unlike recall,
+        # which is query-dependent). This is what makes the AI consistently
+        # know your name / work / preferences across every turn and session.
+        facts = self.memory.facts_about("user") if hasattr(self.memory, "facts_about") else []
+        if facts:
+            facts_block = "\n\n## What you know about them:\n"
+            for fct in facts:
+                facts_block += f"- {fct['content']}\n"
+            system_content += facts_block
+
+        if relevant:
+            # relevant_turns now returns only USER turns, so these are all
+            # things they said in the past — never the AI's own lines (which
+            # fed the parrot loop). Framed as notes, not a chat transcript.
+            recall_block = "\n\n## Things they've mentioned before:\n"
+            for r in relevant:
+                recall_block += f"- \"{r['content']}\"\n"
+            recall_block += (
+                "\nWeave these in only if relevant. Don't recite them or say "
+                "'I remember you said…' — just talk like someone who knows them."
+            )
+            system_content += recall_block
+
+        messages = [{"role": "system", "content": system_content}] + recent
 
         barge = self.mic.user_speaking
         # Start the AI's turn from a clean mic state — drop the user's trailing
@@ -131,7 +203,12 @@ class StreamingPipelineEngine(DialogueEngine):
             self.mic.tts_stopped()
             self.mic.resume()
 
-        self.memory.append("assistant", full.strip())
+        # Store the *speakable* assistant text only — what the user actually
+        # heard. Raw `*silence*` stage directions don't get persisted into
+        # memory, so they can't come back as few-shot poison via recall.
+        speakable = _strip_unspeakable(full).strip()
+        if speakable:
+            self.memory.append("assistant", speakable)
 
     def _listen_and_transcribe(self) -> str:
         """Capture one user utterance and transcribe it.
@@ -143,12 +220,17 @@ class StreamingPipelineEngine(DialogueEngine):
         """
         if getattr(self.stt, "supports_streaming", False):
             self.stt.start_stream()
+            # Semantic endpointing: when the normal silence window elapses,
+            # peek at the partial transcript. If it ends mid-thought ("...uh",
+            # "...and", "...have"), return False so the mic waits longer.
             self.mic.listen_utterance(
                 on_frame=self.stt.add_frame,
                 on_reset=lambda: (self.stt.end_stream(), self.stt.start_stream()),
+                endpoint_check=lambda: not _looks_incomplete(self.stt.partial_text()),
             )
             return self.stt.end_stream()
-        # Non-streaming fallback: collect then transcribe.
+        # Non-streaming fallback: collect then transcribe (no partial mid-stream,
+        # so no semantic endpointing — just the fixed silence window).
         audio = self.mic.listen_utterance()
         return self.stt.transcribe(audio, self.sr)
 
@@ -204,6 +286,11 @@ class StreamingPipelineEngine(DialogueEngine):
 
         full = ""
         buf = ""
+        # Mid-stream abort: if the model produces a substantial run of
+        # text that is ENTIRELY stage directions, kill the stream early
+        # instead of letting it generate 50 lines of *silence*. Retry
+        # handles producing the actual reply.
+        STAGE_LOOP_THRESHOLD = 100  # ~20-30 tokens
         try:
             print(label, end="", flush=True)
             for piece in self.llm.stream(messages):
@@ -212,6 +299,10 @@ class StreamingPipelineEngine(DialogueEngine):
                 full += piece
                 buf += piece
                 print(piece, end="", flush=True)
+                if (len(full) > STAGE_LOOP_THRESHOLD
+                        and not _strip_unspeakable(full).strip()):
+                    print(" [abort: stage-direction loop]", flush=True)
+                    break
                 sentences, buf = _flush_sentences(buf)
                 for s in sentences:
                     if state["interrupted"]:

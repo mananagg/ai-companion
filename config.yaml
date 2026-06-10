@@ -21,12 +21,13 @@ stt:
 llm:
   engine: mlx
   mlx:
-    # Qwen2.5-3B-Instruct: same RAM footprint as Llama-3.2-3B, noticeably better
-    # at following nuanced persona instructions (greetings, no stage directions,
-    # short replies). Triggers a ~2GB download on first run. Cutoff: Oct 2024.
-    # Swap back to mlx-community/Llama-3.2-3B-Instruct-4bit if you want the
-    # earlier behaviour.
-    model: mlx-community/Qwen2.5-3B-Instruct-4bit
+    # Qwen2.5-7B-Instruct: the conversational floor for not-looping +
+    # context-tracking. 3B kept re-asking the same question and ignored
+    # anti-loop instructions; 7B follows nuanced persona guidance far better.
+    # ~4.3GB download, ~2x slower/token than 3B on M4 (still usable).
+    # Alternatives (one-line swap): mlx-community/Llama-3.1-8B-Instruct-4bit
+    # (warmer, cutoff 2023) | mlx-community/Qwen2.5-3B-Instruct-4bit (faster).
+    model: mlx-community/Qwen2.5-7B-Instruct-4bit
     max_tokens: 200              # short replies feel like conversation; persona enforces tone
     temperature: 0.7
 
@@ -52,7 +53,8 @@ audio:
   frame_ms: 30
   vad_energy_threshold: 0.02     # raise if it triggers on bleed/noise, lower if it misses quiet speech
   vad_tts_threshold_mul: 2.0     # multiply VAD threshold while the AI is speaking — residual echo after AEC needs to be both LOUD and SUSTAINED to count as a real barge-in
-  silence_ms_to_end: 700         # how long of a pause ends your turn. Natural speech has 200-500ms pauses ("um", thinking) — anything <600ms chops you mid-thought. The disfluency / first-chunk hide is what makes the AI FEEL fast, not aggressive endpointing.
+  silence_ms_to_end: 700         # pause that ends your turn when the sentence sounds COMPLETE
+  continuation_silence_ms: 1800  # extended patience when the transcript looks mid-thought (ends in "uh"/"and"/"have"…). Semantic endpointing waits this long before cutting you off so you can pause to think.
   min_speech_ms: 250             # ignore blips shorter than this
   barge_in_min_ms: 300           # debounce barge-in (sustained ms of loud frames needed). Higher = harder for echo bursts to trip
   input_device: ""               # same substring match as output_device; empty = system default
@@ -72,5 +74,25 @@ audio:
   # half_duplex_during_tts: false
 
 memory:
-  engine: simple
-  path: ~/.ai-companion/memory.json
+  engine: sqlite                 # simple (JSON, legacy) | sqlite (A2)
+  sqlite:
+    path: ~/.ai-companion/memory.db
+  simple:
+    # Kept for compatibility; SQLiteMemory auto-migrates this on first run.
+    path: ~/.ai-companion/memory.json
+  # Vector recall (substep 2): the AI starts surfacing semantically-relevant
+  # past turns as context, not just the last-N. Embedder downloads ~90MB on
+  # first run; first call after boot pays ~5s of model load.
+  vector_recall:
+    enabled: true
+    model: all-MiniLM-L6-v2      # sentence-transformers; dim 384
+    dim: 384                     # must match the model
+    k: 5                         # top-K relevant turns surfaced per query
+    recent_n: 10                 # last-N turns kept in the LLM context
+    min_similarity: 0.30         # below this we'd surface noise instead of signal; raise to be stricter
+  # Heuristic fact extraction (substep 3): explicit statements like "my name
+  # is X" / "I work on Y" / "my favorite Z" get stored as durable facts and
+  # surfaced in EVERY reply (not just when semantically nearby). Conservative
+  # by design — LLM-driven extraction for implicit facts is A2.5.
+  facts:
+    enabled: true

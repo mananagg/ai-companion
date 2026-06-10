@@ -148,6 +148,11 @@ class Microphone:
         # to the normal threshold the moment TTS stops.
         self.tts_threshold_mul = a.get("vad_tts_threshold_mul", 2.0)
         self.silence_ms_to_end = a.get("silence_ms_to_end", 500)
+        # When the transcript looks mid-thought (ends in "uh"/"and"/"have"…),
+        # we extend the allowed silence to this before force-ending the turn.
+        # Lets you pause to think without getting cut off, while complete
+        # sentences still endpoint fast at silence_ms_to_end.
+        self.continuation_silence_ms = a.get("continuation_silence_ms", 1800)
         self.min_speech_ms = a.get("min_speech_ms", 250)
         # Debounce barge-in: require this many ms of sustained loud frames
         # before we declare the user is talking over the AI. Stops a single
@@ -252,7 +257,8 @@ class Microphone:
         return self._user_speaking
 
     # ---- capture one full utterance (blocking) ----
-    def listen_utterance(self, on_frame=None, on_reset=None) -> np.ndarray:
+    def listen_utterance(self, on_frame=None, on_reset=None,
+                         endpoint_check=None) -> np.ndarray:
         """Wait for speech to start, collect until a trailing silence, return
         the float32 audio of the utterance.
 
@@ -262,13 +268,20 @@ class Microphone:
         on_reset(): called when an utterance turns out to be a blip (too short
             to be real speech) and we wipe and start over. Lets streaming STT
             reset its internal state so noise doesn't leak into the next turn.
+        endpoint_check() -> bool: called ONCE when the normal silence window
+            elapses. Return True to end the turn now; False to grant extended
+            patience (user looks mid-thought). The dialogue layer wires this
+            to a continuation-word check on the partial transcript.
         """
         silence_frames_to_end = int(self.silence_ms_to_end / self.frame_ms)
+        extended_frames = int(self.continuation_silence_ms / self.frame_ms)
         min_speech_frames = int(self.min_speech_ms / self.frame_ms)
 
         collected = []
         in_speech = False
         trailing_silence = 0
+        limit = silence_frames_to_end   # current endpoint threshold (may extend)
+        checked = False                 # endpoint_check is one-shot per pause
 
         while True:
             frame, speaking = self._pop_next_frame()
@@ -281,6 +294,8 @@ class Microphone:
                     in_speech = True
                     collected = [frame]
                     trailing_silence = 0
+                    limit = silence_frames_to_end
+                    checked = False
                     if on_frame is not None:
                         try: on_frame(frame)
                         except Exception: pass
@@ -291,15 +306,32 @@ class Microphone:
                     try: on_frame(frame)
                     except Exception: pass
                 if speaking:
+                    # user resumed — reset patience back to normal
                     trailing_silence = 0
+                    limit = silence_frames_to_end
+                    checked = False
                 else:
                     trailing_silence += 1
-                    if trailing_silence >= silence_frames_to_end:
+                    # First time we hit the normal window, ask whether the
+                    # utterance looks complete. If not, extend patience once.
+                    if (trailing_silence >= silence_frames_to_end
+                            and not checked and endpoint_check is not None):
+                        checked = True
+                        try:
+                            should_end = endpoint_check()
+                        except Exception:
+                            should_end = True
+                        if not should_end:
+                            limit = extended_frames  # be patient — mid-thought
+                    if trailing_silence >= limit:
                         if len(collected) >= min_speech_frames:
                             return np.concatenate(collected)
                         # too short — treat as a blip, reset
                         in_speech = False
                         collected = []
+                        trailing_silence = 0
+                        limit = silence_frames_to_end
+                        checked = False
                         if on_reset is not None:
                             try: on_reset()
                             except Exception: pass
