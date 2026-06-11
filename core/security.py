@@ -119,6 +119,10 @@ class ToolSpec:
     # inside the workspace. This is what makes the workspace an actual
     # sandbox: writes there run freely, writes anywhere else ask first.
     workspace_safe: bool = False
+    # For tools whose argument shape we don't control (MCP servers — third-
+    # party code): scan EVERY string argument against the deny zones, not
+    # just declared path_args. Belt and suspenders for unknown schemas.
+    scan_all_args: bool = False
 
 
 @dataclass
@@ -141,9 +145,19 @@ class SecurityPolicy:
         ]
 
     # ---- path checks ----
+    def resolve(self, path: str) -> str:
+        """Canonical path for classification AND execution. Relative paths
+        resolve against the workspace (sandbox-by-default), never the CWD.
+        Tools must use this same helper — if classification and execution
+        resolved differently, a path could classify safe and execute unsafe."""
+        p = os.path.expanduser(os.path.expandvars(path or ""))
+        if not os.path.isabs(p) and self.workspace:
+            p = os.path.join(self.workspace, p)
+        return os.path.realpath(p)
+
     def _path_denied(self, path: str) -> Optional[str]:
         """Return a reason string if the path is in a forbidden zone, else None."""
-        rp = _abs(path)
+        rp = self.resolve(path)
         for prefix in self._deny_prefixes:
             # startswith on realpath + separator guards against /foo matching
             # /foobar. Exact-equal also denied.
@@ -157,7 +171,7 @@ class SecurityPolicy:
     def _in_workspace(self, path: str) -> bool:
         if not self.workspace:
             return False
-        rp = _abs(path)
+        rp = self.resolve(path)
         return rp == self.workspace or rp.startswith(self.workspace + os.sep)
 
     # ---- the verdict ----
@@ -169,6 +183,16 @@ class SecurityPolicy:
                 reason = self._path_denied(val)
                 if reason:
                     return Verdict(Risk.DENY, reason)
+
+        # 1b) Unknown-schema tools (MCP): scan every string arg that looks
+        # like it could reference the filesystem. Only plausible paths are
+        # checked — free text ("search for ssh tutorials") passes through.
+        if spec.scan_all_args:
+            for val in args.values():
+                if isinstance(val, str) and val and ("/" in val or val.startswith("~")):
+                    reason = self._path_denied(val)
+                    if reason:
+                        return Verdict(Risk.DENY, reason)
 
         # 2) Start from the tool's declared base risk.
         risk = spec.base_risk

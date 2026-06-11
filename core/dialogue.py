@@ -114,6 +114,85 @@ def _looks_incomplete(text: str) -> bool:
     return False
 
 
+class ConversationState:
+    """The shared 'brain state' for a session — used identically by the voice
+    engine and the text harness, so a conversation bug is reproducible in
+    text mode without ears.
+
+    Messages are APPEND-ONLY: persona system message once, then per turn a
+    transient context message (facts + recall for that utterance) and the
+    user message; after generation, the assistant's raw output and any tool
+    results. Nothing is ever rewritten — which is exactly what lets the LLM
+    layer keep an incremental KV cache across turns instead of re-evaluating
+    the whole prompt every time (the 3-4s latency fix).
+    """
+
+    def __init__(self, memory: Memory, persona: str, seed_recent_n: int = 6,
+                 max_messages: int = 80):
+        self.memory = memory
+        self.persona = persona
+        self.max_messages = max_messages
+        self.messages: List[dict] = [{"role": "system", "content": persona}]
+        # Cross-session continuity: seed with the tail of prior conversations
+        # so a restart doesn't feel like amnesia.
+        for t in memory.recent_turns(seed_recent_n):
+            self.messages.append({"role": t["role"], "content": t["content"]})
+
+    def begin_turn(self, user_text: str) -> List[dict]:
+        """Append this turn's context + user message; return the full list."""
+        self.memory.append("user", user_text)
+        context = self._context_block(user_text)
+        if context:
+            self.messages.append({"role": "system", "content": context})
+        self.messages.append({"role": "user", "content": user_text})
+        return self.messages
+
+    def add_assistant(self, raw: str):
+        if raw and raw.strip():
+            self.messages.append({"role": "assistant", "content": raw})
+
+    def add_tool_result(self, name: str, result: str):
+        self.messages.append({"role": "tool", "name": name, "content": result})
+
+    def add_system(self, content: str):
+        self.messages.append({"role": "system", "content": content})
+
+    def end_turn(self, spoken_text: str):
+        """Persist what the user actually heard; compact if the session has
+        grown past the cap (compaction resets the LLM cache upstream)."""
+        if spoken_text:
+            self.memory.append("assistant", spoken_text)
+
+    def needs_compaction(self) -> bool:
+        return len(self.messages) > self.max_messages
+
+    def compact(self):
+        """Keep persona + the most recent stretch. Caller must reset the LLM
+        prompt cache afterwards — the prefix changes."""
+        tail = [m for m in self.messages[1:] if m["role"] in ("user", "assistant")]
+        self.messages = [{"role": "system", "content": self.persona}] + tail[-20:]
+
+    def _context_block(self, user_text: str) -> str:
+        parts = []
+        facts = (self.memory.facts_about("user")
+                 if hasattr(self.memory, "facts_about") else [])
+        if facts:
+            parts.append("## What you know about them:\n" +
+                         "\n".join(f"- {f['content']}" for f in facts))
+        session_user = {m["content"] for m in self.messages if m["role"] == "user"}
+        relevant = [r for r in self.memory.relevant_turns(user_text)
+                    if r["content"] not in session_user
+                    and r["content"] != user_text]
+        if relevant:
+            parts.append(
+                "## Things they've mentioned before:\n" +
+                "\n".join(f'- "{r["content"]}"' for r in relevant) +
+                "\nWeave these in only if relevant. Don't recite them or say "
+                "'I remember you said…' — just talk like someone who knows them."
+            )
+        return "\n\n".join(parts)
+
+
 class StreamingPipelineEngine(DialogueEngine):
     def __init__(self, mic, stt: STTEngine, llm: LLMEngine,
                  tts: TTSEngine, memory: Memory, persona: str, sample_rate: int,
@@ -135,6 +214,9 @@ class StreamingPipelineEngine(DialogueEngine):
             # The confirm channel: destructive/sensitive actions get asked
             # out loud and proceed only on a spoken yes.
             agent.confirm = self._spoken_confirm
+        # The session brain — shared with TextPipelineEngine so conversation
+        # bugs reproduce in text mode. Append-only for prompt caching.
+        self.state = ConversationState(memory, persona)
 
     def run(self) -> None:
         self.mic.start()
@@ -153,44 +235,14 @@ class StreamingPipelineEngine(DialogueEngine):
         if not text:
             return
         print(f"you> {text}")
-        self.memory.append("user", text)
 
-        # A2: compose context from recent flow + semantically-relevant past
-        # instead of stuffing the whole history every turn.
-        #   recent   : last N turns — short-term coherence
-        #   relevant : top-K vector-similar past turns — long-term recall
-        # Dedupe relevant against recent so we don't repeat the same line.
-        recent = self.memory.recent_turns()
-        relevant = self.memory.relevant_turns(text)
-        recent_keys = {(r["role"], r["content"]) for r in recent}
-        relevant = [r for r in relevant if (r["role"], r["content"]) not in recent_keys]
-
-        system_content = self.persona
-
-        # Durable facts about the user — ALWAYS in context (unlike recall,
-        # which is query-dependent). This is what makes the AI consistently
-        # know your name / work / preferences across every turn and session.
-        facts = self.memory.facts_about("user") if hasattr(self.memory, "facts_about") else []
-        if facts:
-            facts_block = "\n\n## What you know about them:\n"
-            for fct in facts:
-                facts_block += f"- {fct['content']}\n"
-            system_content += facts_block
-
-        if relevant:
-            # relevant_turns now returns only USER turns, so these are all
-            # things they said in the past — never the AI's own lines (which
-            # fed the parrot loop). Framed as notes, not a chat transcript.
-            recall_block = "\n\n## Things they've mentioned before:\n"
-            for r in relevant:
-                recall_block += f"- \"{r['content']}\"\n"
-            recall_block += (
-                "\nWeave these in only if relevant. Don't recite them or say "
-                "'I remember you said…' — just talk like someone who knows them."
-            )
-            system_content += recall_block
-
-        messages = [{"role": "system", "content": system_content}] + recent
+        # Session brain: appends context (facts + recall) + the user message.
+        # Compaction (rare) changes the prefix, so the LLM cache must reset.
+        if self.state.needs_compaction():
+            self.state.compact()
+            if hasattr(self.llm, "reset_cache"):
+                self.llm.reset_cache()
+        self.state.begin_turn(text)
 
         barge = self.mic.user_speaking
         # Start the AI's turn from a clean mic state — drop the user's trailing
@@ -202,26 +254,24 @@ class StreamingPipelineEngine(DialogueEngine):
             self.mic.tts_started()        # raise VAD threshold while AI talks
 
         try:
-            full = self._run_rounds(messages, barge)
+            full = self._run_rounds(barge)
             # Backstop: small models sometimes ignore the persona's "no stage
             # directions" rule and reply with only `*silence*` — strips empty,
             # would have been silent. Re-prompt once with a corrective system
             # message and play THAT instead.
             if not _strip_unspeakable(_strip_tool_calls(full)).strip():
                 print("[ retry: reply was empty ]")
-                retry_messages = messages + [
-                    {"role": "assistant", "content": full.strip() or "*silence*"},
-                    {"role": "system", "content": (
-                        "Your previous reply was empty — only a stage "
-                        "direction or asterisks. That's not a reply. Now "
-                        "answer in plain spoken words. No asterisks. No "
-                        "descriptions of action or silence. Just say "
-                        "something brief and human."
-                    )},
-                ]
-                full_retry = self._generate_and_speak(
-                    retry_messages, barge, label="ai*> "
+                self.state.add_system(
+                    "Your previous reply was empty — only a stage direction "
+                    "or asterisks. That's not a reply. Now answer in plain "
+                    "spoken words. No asterisks. No descriptions of action "
+                    "or silence. Just say something brief and human."
                 )
+                full_retry = self._generate_and_speak(
+                    self.state.messages, barge, label="ai*> ",
+                    tools=self.agent.llm_schemas() if self.agent else None,
+                )
+                self.state.add_assistant(full_retry)
                 full = (full + "\n" + full_retry).strip()
         finally:
             # Always reset: lifts any suppression, drops AI-voice echo, clears
@@ -229,12 +279,10 @@ class StreamingPipelineEngine(DialogueEngine):
             self.mic.tts_stopped()
             self.mic.resume()
 
-        # Store the *speakable* assistant text only — what the user actually
+        # Persist the *speakable* assistant text only — what the user actually
         # heard. Stage directions and tool-call machinery don't get persisted
         # into memory, so they can't come back as few-shot poison via recall.
-        speakable = _strip_unspeakable(_strip_tool_calls(full)).strip()
-        if speakable:
-            self.memory.append("assistant", speakable)
+        self.state.end_turn(_strip_unspeakable(_strip_tool_calls(full)).strip())
 
     def _listen_and_transcribe(self) -> str:
         """Capture one user utterance and transcribe it.
@@ -260,12 +308,13 @@ class StreamingPipelineEngine(DialogueEngine):
         audio = self.mic.listen_utterance()
         return self.stt.transcribe(audio, self.sr)
 
-    def _run_rounds(self, messages, barge) -> str:
+    def _run_rounds(self, barge) -> str:
         """Generate-with-tools loop (A3). Each round: stream a reply (spoken
         text plays as usual; <tool_call> blocks are silenced), then if the
         model requested tools, execute them through the gated AgentLoop and
         feed results back for another round. Bounded by agent.max_rounds so
-        a confused model can't spin forever."""
+        a confused model can't spin forever. All messages append to the
+        session state so the LLM prompt cache stays valid."""
         from .agent import parse_tool_calls
 
         tools = self.agent.llm_schemas() if self.agent else None
@@ -273,22 +322,17 @@ class StreamingPipelineEngine(DialogueEngine):
         max_rounds = self.agent.max_rounds if self.agent else 1
 
         for _ in range(max_rounds):
-            full = self._generate_and_speak(messages, barge,
+            full = self._generate_and_speak(self.state.messages, barge,
                                             label="ai > ", tools=tools)
+            self.state.add_assistant(full)
             spoken_all.append(_strip_tool_calls(full))
             calls = parse_tool_calls(full) if self.agent else []
             if not calls:
                 break
-            # Feed the model's own (raw) turn back, then each tool result.
-            messages = messages + [{"role": "assistant", "content": full}]
             for c in calls:
                 print(f"[ tool: {c['name']}({json.dumps(c['arguments'])[:120]}) ]")
                 result = self.agent.execute(c["name"], c["arguments"])
-                messages.append({
-                    "role": "tool",
-                    "name": c["name"],
-                    "content": result,
-                })
+                self.state.add_tool_result(c["name"], result)
         return "\n".join(s for s in spoken_all if s).strip()
 
     def _spoken_confirm(self, prompt: str) -> bool:
@@ -433,6 +477,74 @@ class StreamingPipelineEngine(DialogueEngine):
         if time.time() - speak_start < 0.3:
             return False
         return barge.is_set()
+
+
+class TextPipelineEngine(DialogueEngine):
+    """Text-mode harness — the SAME brain (ConversationState, agent rounds,
+    memory, the real LLM) with stdin/stdout instead of a mic and a voice.
+
+    Why it exists: most of our bugs (looping, tool-faking, memory poisoning,
+    context drift) live in the brain, not the audio path. This engine makes
+    them reproducible and scriptable without a human in the loop. Select
+    with `dialogue.engine: text_pipeline` or `python run.py --text`.
+    """
+
+    def __init__(self, llm: LLMEngine, memory: Memory, persona: str,
+                 agent=None, confirm=None):
+        self.llm = llm
+        self.memory = memory
+        self.agent = agent
+        self.state = ConversationState(memory, persona)
+        if agent is not None:
+            agent.confirm = confirm or self._terminal_confirm
+
+    @staticmethod
+    def _terminal_confirm(prompt: str) -> bool:
+        try:
+            return input(f"[confirm] {prompt} [y/N] ").strip().lower() in ("y", "yes")
+        except EOFError:
+            return False  # non-interactive: fail closed
+
+    def run(self) -> None:
+        print("\n[ text mode — type and Enter, Ctrl-D to quit ]\n")
+        while True:
+            try:
+                text = input("you> ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print("\n[ goodbye ]")
+                return
+            if not text:
+                continue
+            print(f"ai > {self.turn(text)}\n")
+
+    def turn(self, text: str) -> str:
+        """One turn, scriptable — automated tests call this directly."""
+        from .agent import parse_tool_calls
+
+        if self.state.needs_compaction():
+            self.state.compact()
+            if hasattr(self.llm, "reset_cache"):
+                self.llm.reset_cache()
+        self.state.begin_turn(text)
+
+        tools = self.agent.llm_schemas() if self.agent else None
+        max_rounds = self.agent.max_rounds if self.agent else 1
+        spoken_all = []
+        for _ in range(max_rounds):
+            full = "".join(self.llm.stream(self.state.messages, tools=tools))
+            self.state.add_assistant(full)
+            spoken_all.append(_strip_tool_calls(full))
+            calls = parse_tool_calls(full) if self.agent else []
+            if not calls:
+                break
+            for c in calls:
+                print(f"[ tool: {c['name']}({json.dumps(c['arguments'])[:100]}) ]")
+                result = self.agent.execute(c["name"], c["arguments"])
+                self.state.add_tool_result(c["name"], result)
+
+        spoken = "\n".join(s for s in spoken_all if s).strip()
+        self.state.end_turn(_strip_unspeakable(spoken))
+        return spoken
 
 
 class FullDuplexEngine(DialogueEngine):

@@ -30,6 +30,10 @@ llm:
     model: mlx-community/Qwen2.5-7B-Instruct-4bit
     max_tokens: 200              # short replies feel like conversation; persona enforces tone
     temperature: 0.7
+    # Incremental KV cache: evaluate the conversation prefix once instead of
+    # every turn (~7s → <1s prompt eval on M4). Falls back to full eval
+    # automatically if the prefix ever diverges. Disable only for debugging.
+    prompt_cache: true
 
 tts:
   engine: kokoro                 # mac_say (zero-dep fallback) | kokoro (A1.5 neural) | chatterbox (future)
@@ -99,6 +103,25 @@ agent:
     fetch_page:
       enabled: true
       max_chars: 4000                    # cap page text so it fits the 7B context
+    read_file:
+      enabled: true
+      max_chars: 6000
+    write_file:
+      enabled: true                      # free inside workspace; confirms elsewhere
+    list_dir:
+      enabled: true
+  # External MCP servers (the ecosystem). Each server's tools register into
+  # the SAME gated registry: default_risk confirm (spoken yes) unless a tool
+  # is explicitly relaxed. String args are path-scanned against deny zones.
+  # Example:
+  #   calendar:
+  #     command: npx
+  #     args: ["-y", "@somevendor/calendar-mcp"]
+  #     default_risk: confirm            # allow | confirm | deny
+  #     tool_risks:
+  #       list_events: allow             # read-only → no confirmation needed
+  mcp_servers: {}
+  mcp_timeout_s: 30
 
 memory:
   engine: sqlite                 # simple (JSON, legacy) | sqlite (A2)

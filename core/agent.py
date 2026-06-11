@@ -103,8 +103,10 @@ class AgentLoop:
             if not confirmed:
                 self.audit.record(name, args, "confirm-declined",
                                   verdict.reason, confirmed_by_user=False)
-                return ("The user declined. Do not retry the action; "
-                        "acknowledge and move on.")
+                return ("The user said NO. The action was NOT performed — "
+                        "nothing was written, sent, or changed. Tell them "
+                        "plainly it didn't happen, don't imply it did, and "
+                        "don't retry.")
 
         try:
             result = tool.fn(**args)

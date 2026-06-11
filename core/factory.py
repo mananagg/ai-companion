@@ -11,7 +11,7 @@ from .engines import (
     MLXLLM, MacSayTTS, KokoroTTS, SimpleMemory,
 )
 from .memory import SQLiteMemory
-from .dialogue import StreamingPipelineEngine, FullDuplexEngine
+from .dialogue import StreamingPipelineEngine, TextPipelineEngine, FullDuplexEngine
 
 STT_REGISTRY = {"faster_whisper": FasterWhisperSTT, "parakeet_mlx": ParakeetMLXSTT}
 LLM_REGISTRY = {"mlx": MLXLLM}
@@ -19,6 +19,7 @@ TTS_REGISTRY = {"mac_say": MacSayTTS, "kokoro": KokoroTTS}
 MEMORY_REGISTRY = {"simple": SimpleMemory, "sqlite": SQLiteMemory}
 DIALOGUE_REGISTRY = {
     "streaming_pipeline": StreamingPipelineEngine,
+    "text_pipeline": TextPipelineEngine,
     "full_duplex": FullDuplexEngine,
 }
 
@@ -87,13 +88,35 @@ def _build_agent(cfg: Config):
     ok, msg = audit.verify()
     if not ok:
         print(f"[ agent: ⚠ AUDIT LOG TAMPER CHECK FAILED — {msg} ]")
-    registry = build_registry(cfg)
+    registry = build_registry(cfg, resolve=policy.resolve)
+    # MCP servers from config: third-party tools, same cage. Default CONFIRM.
+    servers = a.get("mcp_servers") or {}
+    if servers:
+        from .mcp_client import MCPProvider
+        provider = MCPProvider(servers,
+                               call_timeout_s=float(a.get("mcp_timeout_s", 30)))
+        try:
+            added = provider.start(registry)
+            if added:
+                print(f"[ agent: mcp tools={added} ]")
+        except Exception as e:
+            print(f"[ agent: mcp startup failed: {e} — native tools only ]")
     print(f"[ agent: tools={registry.names()} workspace={workspace} ]")
     return AgentLoop(registry, policy, audit,
                      max_rounds=int(a.get("max_tool_rounds", 4)))
 
 
 def build_dialogue(cfg: Config):
+    engine_name = cfg.get("dialogue", "engine")
+
+    # Text mode: same brain (LLM + memory + agent), no audio stack at all —
+    # no mic, no TTS, no STT, no AEC. Boots in seconds, scriptable.
+    if engine_name == "text_pipeline":
+        llm = _pick(LLM_REGISTRY, cfg.get("llm", "engine"), "LLM")(cfg)
+        memory = _pick(MEMORY_REGISTRY, cfg.get("memory", "engine"), "memory")(cfg)
+        return TextPipelineEngine(llm, memory, load_persona(),
+                                  agent=_build_agent(cfg))
+
     aec = _build_aec(cfg)
     stt = _pick(STT_REGISTRY, cfg.get("stt", "engine"), "STT")(cfg)
     llm = _pick(LLM_REGISTRY, cfg.get("llm", "engine"), "LLM")(cfg)
@@ -104,7 +127,7 @@ def build_dialogue(cfg: Config):
     sr = cfg.get("audio", "sample_rate", default=16000)
     agent = _build_agent(cfg)
 
-    dialogue_cls = _pick(DIALOGUE_REGISTRY, cfg.get("dialogue", "engine"), "dialogue")
+    dialogue_cls = _pick(DIALOGUE_REGISTRY, engine_name, "dialogue")
     # half_duplex behaviour auto-adapts unless the user explicitly sets it:
     #   AEC available     → barge-in (spoken interrupt works on cleaned signal)
     #   AEC unavailable   → half-duplex (mic muted during TTS; lose interrupt,

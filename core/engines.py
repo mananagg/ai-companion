@@ -243,6 +243,36 @@ class MLXLLM(LLMEngine):
         self.max_tokens = m.get("max_tokens", 400)
         self.temperature = m.get("temperature", 0.7)
         self.model, self.tokenizer = load(m.get("model"))
+        # Incremental prompt cache: the conversation prefix (persona + tool
+        # schemas + history) is KV-evaluated ONCE; each turn only feeds the
+        # new tokens. On a 7B/M4 that turns ~7s of per-turn prompt eval into
+        # well under a second. Requires append-only messages from the caller
+        # (ConversationState guarantees it); any prefix mismatch is detected
+        # and falls back to a full re-evaluation, so it can't corrupt output.
+        self.cache_enabled = bool(m.get("prompt_cache", True))
+        self._cache = None
+        self._fed = 0                 # tokens we've fed into the cache
+        self._fed_tokens: list = []   # exactly which tokens, for verification
+
+    def reset_cache(self):
+        """Call when the message prefix changes (compaction, new session)."""
+        self._cache = None
+        self._fed = 0
+        self._fed_tokens = []
+
+    def prewarm(self, messages: List[Dict[str, str]], tools: list | None = None):
+        """Evaluate the session prefix into the cache at boot, so the first
+        real turn pays only its own delta (~1-2s) instead of the full prefix
+        (~10s on 7B/M4). Generates one throwaway token; trim removes it."""
+        if not self.cache_enabled:
+            return
+        saved = self.max_tokens
+        self.max_tokens = 1
+        try:
+            for _ in self.stream(messages, tools=tools):
+                pass
+        finally:
+            self.max_tokens = saved
 
     def stream(self, messages: List[Dict[str, str]],
                tools: list | None = None) -> Iterator[str]:
@@ -260,16 +290,64 @@ class MLXLLM(LLMEngine):
         # `tools`: Qwen2.5's chat template natively renders OpenAI-style
         # function schemas and the model emits <tool_call>{...}</tool_call>.
         # Passing tools=None keeps the plain-chat path identical to before.
-        prompt = self.tokenizer.apply_chat_template(
-            messages, add_generation_prompt=True, tokenize=False,
+        tokens = self.tokenizer.apply_chat_template(
+            messages, add_generation_prompt=True, tokenize=True,
             tools=tools or None,
         )
         sampler = make_sampler(temp=self.temperature)
+
+        if not self.cache_enabled:
+            for resp in stream_generate(
+                self.model, self.tokenizer, tokens,
+                max_tokens=self.max_tokens, sampler=sampler,  # <-- version-sensitive
+            ):
+                yield resp.text
+            return
+
+        from mlx_lm.models.cache import make_prompt_cache, trim_prompt_cache
+
+        # Verify the cached prefix still matches what we'd render now. An
+        # append-only caller keeps this true; any divergence (compaction,
+        # changed tools, edited history) resets to a full evaluation.
+        if (self._cache is None or self._fed == 0
+                or tokens[:self._fed] != self._fed_tokens):
+            if self._cache is not None and self._fed > 0:
+                print("[ llm: prompt prefix changed — cache reset ]")
+            self._cache = make_prompt_cache(self.model)
+            self._fed = 0
+
+        new_tokens = tokens[self._fed:]
+        if not new_tokens:
+            # Degenerate (identical prompt re-sent). Re-feed everything.
+            self._cache = make_prompt_cache(self.model)
+            self._fed = 0
+            new_tokens = tokens
+
+        target = self._fed + len(new_tokens)
         for resp in stream_generate(
-            self.model, self.tokenizer, prompt,
-            max_tokens=self.max_tokens, sampler=sampler,  # <-- version-sensitive
+            self.model, self.tokenizer, new_tokens,
+            max_tokens=self.max_tokens, sampler=sampler,
+            prompt_cache=self._cache,
         ):
             yield resp.text
+
+        # The cache now also holds KV for the freshly *generated* tokens.
+        # Trim back to exactly the prompt we fed: next turn re-renders the
+        # full conversation (now including this reply as a message) and the
+        # suffix after `self._fed` — the templated reply + the next user
+        # turn, a few hundred tokens — is all that gets evaluated.
+        try:
+            current = self._cache[0].offset
+            extra = current - target
+            if extra > 0:
+                trim_prompt_cache(self._cache, extra)
+            self._fed = target
+            self._fed_tokens = list(tokens)
+        except Exception as e:
+            # Cache bookkeeping failed — drop it rather than risk corrupt
+            # context. Next call falls back to full evaluation.
+            print(f"[ llm: cache trim failed ({e}) — resetting ]")
+            self.reset_cache()
 
 
 # ----------------------------- TTS -----------------------------

@@ -92,6 +92,10 @@ def _extract_facts(text: str):
 
     First matching pattern per subject wins (so "I'm a teacher" registers as
     a role, not also as a vaguer descriptor). De-dupes by subject."""
+    # Questions aren't statements: "What's my favorite tea?" must not store
+    # user.favorite='tea'. (Found by the conversation harness.)
+    if text.strip().endswith("?"):
+        return []
     found = []
     seen_subjects = set()
     for pattern, kind, subject in _FACT_PATTERNS:
@@ -101,6 +105,9 @@ def _extract_facts(text: str):
         if not m:
             continue
         value = m.group(1).strip().rstrip(".,!?")
+        # Cut at clause boundaries — "Manan and I have a cat" is not a name.
+        value = re.split(r",|;|\.|\s+(?:and|but|who|which|so|because)\s+",
+                         value)[0].strip()
         if not value or len(value) < 2:
             continue
         first_word = value.split()[0].lower()

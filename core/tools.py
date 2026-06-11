@@ -176,9 +176,105 @@ def make_fetch_page_tool(max_chars: int = 4000) -> Tool:
     )
 
 
-def build_registry(cfg) -> ToolRegistry:
+# ----------------------------- file tools -----------------------------
+# All file tools resolve paths through the SAME resolver the SecurityPolicy
+# uses (relative → workspace-rooted). If these ever diverged, a path could
+# classify as safe and execute somewhere else — so the resolver is injected,
+# never reimplemented.
+
+def make_read_file_tool(resolve, max_chars: int = 6000) -> Tool:
+    def read_file(path: str) -> str:
+        import os
+        p = resolve(path)
+        if not os.path.exists(p):
+            return f"error: {path} does not exist"
+        if os.path.isdir(p):
+            return f"error: {path} is a directory — use list_dir"
+        try:
+            with open(p, "r", errors="replace") as f:
+                text = f.read(max_chars + 1)
+        except Exception as e:
+            return f"error: could not read {path}: {e}"
+        if len(text) > max_chars:
+            text = text[:max_chars] + " …[truncated]"
+        return DATA_FRAME_HEADER + text
+
+    return Tool(
+        spec=ToolSpec("read_file", base_risk=Risk.ALLOW, path_args=("path",)),
+        description="Read a text file from disk and return its contents.",
+        parameters={
+            "type": "object",
+            "properties": {"path": {"type": "string", "description": "file path"}},
+            "required": ["path"],
+        },
+        fn=read_file,
+    )
+
+
+def make_write_file_tool(resolve) -> Tool:
+    def write_file(path: str, content: str) -> str:
+        import os
+        p = resolve(path)
+        try:
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w") as f:
+                f.write(content)
+        except Exception as e:
+            return f"error: could not write {path}: {e}"
+        return f"wrote {len(content)} characters to {p}"
+
+    return Tool(
+        spec=ToolSpec("write_file", base_risk=Risk.CONFIRM,
+                      path_args=("path",), workspace_safe=True),
+        description=(
+            "Write text to a file. Files inside the workspace are written "
+            "freely; anywhere else asks the user first. Overwrites."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "file path"},
+                "content": {"type": "string", "description": "text to write"},
+            },
+            "required": ["path", "content"],
+        },
+        fn=write_file,
+    )
+
+
+def make_list_dir_tool(resolve) -> Tool:
+    def list_dir(path: str) -> str:
+        import os
+        p = resolve(path)
+        if not os.path.isdir(p):
+            return f"error: {path} is not a directory"
+        try:
+            entries = sorted(os.listdir(p))[:100]
+        except Exception as e:
+            return f"error: could not list {path}: {e}"
+        if not entries:
+            return "(empty directory)"
+        return DATA_FRAME_HEADER + "\n".join(entries)
+
+    return Tool(
+        spec=ToolSpec("list_dir", base_risk=Risk.ALLOW, path_args=("path",)),
+        description="List the files in a directory.",
+        parameters={
+            "type": "object",
+            "properties": {"path": {"type": "string", "description": "directory path"}},
+            "required": ["path"],
+        },
+        fn=list_dir,
+    )
+
+
+def build_registry(cfg, resolve=None) -> ToolRegistry:
     """Build the tool registry from config. Each tool is opt-in via config —
-    capability allowlist, never god-mode by default."""
+    capability allowlist, never god-mode by default. `resolve` is the
+    SecurityPolicy's path resolver (injected so tools and policy can never
+    disagree about where a path points)."""
+    import os
+    resolve = resolve or (lambda p: os.path.realpath(os.path.expanduser(p)))
     reg = ToolRegistry()
     t = cfg.section("agent", "tools")
     ws = t.get("web_search", {}) or {}
@@ -187,4 +283,13 @@ def build_registry(cfg) -> ToolRegistry:
     fp = t.get("fetch_page", {}) or {}
     if fp.get("enabled", True):
         reg.register(make_fetch_page_tool(int(fp.get("max_chars", 4000))))
+    rf = t.get("read_file", {}) or {}
+    if rf.get("enabled", True):
+        reg.register(make_read_file_tool(resolve, int(rf.get("max_chars", 6000))))
+    wf = t.get("write_file", {}) or {}
+    if wf.get("enabled", True):
+        reg.register(make_write_file_tool(resolve))
+    ld = t.get("list_dir", {}) or {}
+    if ld.get("enabled", True):
+        reg.register(make_list_dir_tool(resolve))
     return reg
