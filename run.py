@@ -9,9 +9,27 @@
 First run downloads the STT + LLM models (a few GB), so it'll pause on
 startup."""
 import argparse
+import os
+import sys
 
 from core.config import Config
 from core.factory import build_dialogue
+
+
+def _venv_hint(missing: str):
+    """Running under the wrong interpreter is the #1 'it suddenly broke'.
+    Diagnose it instead of dumping a traceback."""
+    venv_py = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                           ".venv", "bin", "python")
+    in_venv = sys.prefix != getattr(sys, "base_prefix", sys.prefix)
+    print(f"\nMissing package: {missing}")
+    if not in_venv and os.path.exists(venv_py):
+        print("You're using the system Python, not the project venv. Run:\n"
+              "  source .venv/bin/activate && python run.py\n"
+              "or simply:\n"
+              "  .venv/bin/python run.py")
+    else:
+        print("Install dependencies with:\n  pip install -r requirements.txt")
 
 
 def main():
@@ -26,7 +44,11 @@ def main():
         cfg.set("dialogue", "engine", value="text_pipeline")
 
     print("loading models (first run downloads them)…")
-    dialogue = build_dialogue(cfg)
+    try:
+        dialogue = build_dialogue(cfg)
+    except ModuleNotFoundError as e:
+        _venv_hint(e.name)
+        sys.exit(1)
     dialogue.run()
 
 
