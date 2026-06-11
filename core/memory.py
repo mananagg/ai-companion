@@ -75,7 +75,31 @@ _FACT_PATTERNS = [
     (re.compile(r"\bi (?:love|really like|enjoy) (\w[\w '\-]{0,60})", re.I), "preference", "user.likes"),
     (re.compile(r"\bi (?:hate|really dislike|can't stand) (\w[\w '\-]{0,60})", re.I), "preference", "user.dislikes"),
     (re.compile(r"\bi have (?:a|an) (\w[\w '\-]{0,60})", re.I),       "possession", "user.has"),
+    # The user naming the companion — the Her moment. "I'll call you Nova" /
+    # "your name is Nova" / "let's name you Nova".
+    (re.compile(r"\b(?:i'?ll call you|your name is|let'?s (?:call|name) you|i name you) (\w[\w'\-]{1,30})", re.I),
+     "identity", "companion.name"),
 ]
+
+# "my name is Bunin. That is spelled as M A N A N." — STT mangles proper
+# nouns constantly, but users instinctively spell them out. A run of single
+# letters after a spell-cue is the user's ground truth and BEATS whatever the
+# recognizer thought it heard.
+_SPELLED_NAME = re.compile(
+    r"\bspell\w*\s+(?:as\s+|is\s+|out\s+)?"
+    r"([A-Za-z](?:[\s\-,.]+[A-Za-z]\b){2,})",
+)
+
+
+def _spelled_name(text: str):
+    m = _SPELLED_NAME.search(text)
+    if not m:
+        return None
+    letters = re.findall(r"[A-Za-z]", m.group(1))
+    if len(letters) < 3:
+        return None
+    return "".join(letters).capitalize()
+
 
 # Words that follow "I'm a / I am a" but are transient/junk, not durable
 # roles ("I'm a bit tired", "I am a little confused").
@@ -98,6 +122,12 @@ def _extract_facts(text: str):
         return []
     found = []
     seen_subjects = set()
+    # A spelled-out name is ground truth — it wins over the (likely
+    # misheard) name captured by the "my name is X" pattern.
+    spelled = _spelled_name(text)
+    if spelled and re.search(r"\b(name|call me)\b", text, re.I):
+        found.append(("identity", "user.name", spelled))
+        seen_subjects.add("user.name")
     for pattern, kind, subject in _FACT_PATTERNS:
         if subject in seen_subjects:
             continue
@@ -201,6 +231,16 @@ class SQLiteMemory(Memory):
         self._db.execute("PRAGMA journal_mode = WAL")
         self._db.execute("PRAGMA synchronous = NORMAL")
         self._db.executescript(_SCHEMA)
+        # `hidden`: quarantine flag for poisoned rows (e.g. assistant turns
+        # full of fake markdown headlines from old buggy sessions — seeding
+        # them back into context teaches the model to fake again). Rows are
+        # never deleted (append-only, hash chain stays verifiable); hidden
+        # rows just never reach the LLM. ALTER is a no-op when present.
+        try:
+            self._db.execute(
+                "ALTER TABLE turns ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0")
+        except sqlite3.OperationalError:
+            pass  # column already exists
         self._db.commit()
         self._lock = threading.Lock()
 
@@ -343,13 +383,19 @@ class SQLiteMemory(Memory):
         # is awkward and the filter is cheap.
         with self._lock:
             rows = self._db.execute(
-                "SELECT role, content FROM turns ORDER BY id DESC LIMIT ?",
+                "SELECT role, content FROM turns WHERE hidden=0 "
+                "ORDER BY id DESC LIMIT ?",
                 (n * 3,),
             ).fetchall()
         out = []
         for role, content in rows:
             speakable = _speakable(content)
             if not speakable:
+                continue
+            # Defense in depth: assistant turns carrying markdown-link debris
+            # ("[Headline 1](Link 1)") are few-shot poison — never resurface
+            # them even if they weren't flagged hidden yet.
+            if role == "assistant" and "](" in speakable:
                 continue
             # Substitute the cleaned content; legacy rows with raw asterisks
             # never reach the prompt that way.
@@ -392,7 +438,8 @@ class SQLiteMemory(Memory):
         with self._lock:
             placeholders = ",".join("?" * len(picked_ids))
             rows = self._db.execute(
-                f"SELECT id, role, content FROM turns WHERE id IN ({placeholders})",
+                f"SELECT id, role, content FROM turns "
+                f"WHERE hidden=0 AND id IN ({placeholders})",
                 picked_ids,
             ).fetchall()
         by_id = {r[0]: (r[1], r[2]) for r in rows}

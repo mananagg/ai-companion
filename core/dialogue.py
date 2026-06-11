@@ -58,17 +58,51 @@ def _flush_sentences(buf: str) -> Tuple[List[str], str]:
     return sentences, buf[last:]
 
 
+_SPECIAL_MARKER = re.compile(r"<\|\w+\|>.*", re.DOTALL)
+
+
 def _strip_unspeakable(text: str) -> str:
     """Strip stage-direction / markdown noise from a sentence before TTS.
     Links keep their label ([OECD Report](url) → OECD Report); raw URLs and
-    list markers disappear entirely."""
-    text = _MD_LINK.sub(r"\1", text or "")
+    list markers disappear entirely. Anything after a leaked special-token
+    marker is runaway generation — drop it wholesale."""
+    text = _SPECIAL_MARKER.sub("", text or "")
+    text = _MD_LINK.sub(r"\1", text)
     text = _BARE_URL.sub("", text)
     text = _LIST_PREFIX.sub("", text)
     return _UNSPEAKABLE.sub("", text).strip(" :\n\t")
 
 
 _TOOL_CALL_BLOCK = re.compile(r"<tool_call>.*?(?:</tool_call>|$)", re.DOTALL)
+
+# "Mhm, let me look that up." …and then nothing. The model regularly promises
+# an action and ends its turn without calling any tool. When a reply matches
+# this and zero tools fired, the round loop injects one corrective nudge and
+# lets it try again — mechanical follow-through, not trust.
+_UNKEPT_PROMISE = re.compile(
+    r"\b(?:let me|i'?ll|i will|gonna|going to|one (?:sec|moment))\s+"
+    r"(?:\w+\s+){0,2}?(?:look|check|search|find|fetch|get|grab|save|write|pull)",
+    re.IGNORECASE)
+
+_PROMISE_NUDGE = (
+    "You promised an action but called no tool. Your next reply must be "
+    "ONLY the tool call — no prose, no summary, no apology. Emit the "
+    "<tool_call> block now."
+)
+
+# The user asked for an action in so many words ("save a note...", "write
+# that down"). If the whole turn ends with zero tool calls, that's a dropped
+# request — same nudge applies even when the model never said "let me".
+_USER_ACTION_REQUEST = re.compile(
+    r"\b(save|write|jot|note (?:that|this|it)|create|make a (?:file|note)|"
+    r"put (?:that|this|it) in|delete|remove|look up|search|find out|fetch)\b",
+    re.IGNORECASE)
+
+_ACTION_NUDGE = (
+    "The user asked you to perform an action and you haven't called any "
+    "tool. Your next reply must be ONLY the tool call that does what they "
+    "asked — no prose. Emit the <tool_call> block now."
+)
 
 
 def _strip_tool_calls(text: str) -> str:
@@ -174,11 +208,17 @@ class ConversationState:
 
     def _context_block(self, user_text: str) -> str:
         parts = []
-        facts = (self.memory.facts_about("user")
+        facts = (self.memory.facts_about("")
                  if hasattr(self.memory, "facts_about") else [])
         if facts:
-            parts.append("## What you know about them:\n" +
-                         "\n".join(f"- {f['content']}" for f in facts))
+            user_facts = [f for f in facts if f["subject"].startswith("user")]
+            my_name = next((f["content"] for f in facts
+                            if f["subject"] == "companion.name"), None)
+            if my_name:
+                parts.append(f"Your name is {my_name} — they gave it to you.")
+            if user_facts:
+                parts.append("## What you know about them:\n" +
+                             "\n".join(f"- {f['content']}" for f in user_facts))
         session_user = {m["content"] for m in self.messages if m["role"] == "user"}
         relevant = [r for r in self.memory.relevant_turns(user_text)
                     if r["content"] not in session_user
@@ -321,14 +361,38 @@ class StreamingPipelineEngine(DialogueEngine):
         spoken_all = []
         max_rounds = self.agent.max_rounds if self.agent else 1
 
+        nudged = False
+        round_temp = None
+        any_calls = False
+        user_text = next((m["content"] for m in reversed(self.state.messages)
+                          if m["role"] == "user"), "")
         for _ in range(max_rounds):
             full = self._generate_and_speak(self.state.messages, barge,
-                                            label="ai > ", tools=tools)
+                                            label="ai > ", tools=tools,
+                                            temperature=round_temp)
+            round_temp = None
             self.state.add_assistant(full)
             spoken_all.append(_strip_tool_calls(full))
             calls = parse_tool_calls(full) if self.agent else []
             if not calls:
+                # One corrective round when follow-through is missing: either
+                # the model promised an action, or the user explicitly asked
+                # for one and the whole turn fired nothing.
+                nudge = None
+                if self.agent and not nudged:
+                    if _UNKEPT_PROMISE.search(_strip_tool_calls(full)):
+                        nudge = _PROMISE_NUDGE
+                    elif (not any_calls
+                          and _USER_ACTION_REQUEST.search(user_text)):
+                        nudge = _ACTION_NUDGE
+                if nudge:
+                    nudged = True
+                    round_temp = 0.2   # near-greedy: protocol, not personality
+                    print("[ nudge: action requested, no tool call ]")
+                    self.state.add_system(nudge)
+                    continue
                 break
+            any_calls = True
             for c in calls:
                 print(f"[ tool: {c['name']}({json.dumps(c['arguments'])[:120]}) ]")
                 result = self.agent.execute(c["name"], c["arguments"])
@@ -362,7 +426,7 @@ class StreamingPipelineEngine(DialogueEngine):
         return any(w in answer for w in yes)
 
     def _generate_and_speak(self, messages, barge, label: str = "ai > ",
-                            tools=None) -> str:
+                            tools=None, temperature=None) -> str:
         """Run one LLM stream → sentence split → synth → play through the
         three-thread pipeline. Returns the raw LLM output (pre-strip) so the
         caller can decide whether to retry on empty.
@@ -422,7 +486,8 @@ class StreamingPipelineEngine(DialogueEngine):
         STAGE_LOOP_THRESHOLD = 100  # ~20-30 tokens
         try:
             print(label, end="", flush=True)
-            for piece in self.llm.stream(messages, tools=tools):
+            for piece in self.llm.stream(messages, tools=tools,
+                                         temperature=temperature):
                 if state["interrupted"]:
                     break
                 full += piece
@@ -530,13 +595,32 @@ class TextPipelineEngine(DialogueEngine):
         tools = self.agent.llm_schemas() if self.agent else None
         max_rounds = self.agent.max_rounds if self.agent else 1
         spoken_all = []
+        nudged = False
+        round_temp = None
+        any_calls = False
         for _ in range(max_rounds):
-            full = "".join(self.llm.stream(self.state.messages, tools=tools))
+            full = "".join(self.llm.stream(self.state.messages, tools=tools,
+                                           temperature=round_temp))
+            round_temp = None
             self.state.add_assistant(full)
             spoken_all.append(_strip_tool_calls(full))
             calls = parse_tool_calls(full) if self.agent else []
             if not calls:
+                nudge = None
+                if self.agent and not nudged:
+                    if _UNKEPT_PROMISE.search(_strip_tool_calls(full)):
+                        nudge = _PROMISE_NUDGE
+                    elif (not any_calls
+                          and _USER_ACTION_REQUEST.search(text)):
+                        nudge = _ACTION_NUDGE
+                if nudge:
+                    nudged = True
+                    round_temp = 0.2   # near-greedy: protocol, not personality
+                    print("[ nudge: action requested, no tool call ]")
+                    self.state.add_system(nudge)
+                    continue
                 break
+            any_calls = True
             for c in calls:
                 print(f"[ tool: {c['name']}({json.dumps(c['arguments'])[:100]}) ]")
                 result = self.agent.execute(c["name"], c["arguments"])

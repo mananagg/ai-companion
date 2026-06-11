@@ -18,10 +18,19 @@ Your job is to make interacting by voice feel as easy as talking to a friend.
 """
 
 
+def _strip_doc_meta(text: str) -> str:
+    """Drop markdown headers and blockquote meta-notes — they're for the
+    human editing the file, not the model. (The 7B once introduced itself as
+    'Persona' because the file starts with '# Persona — the buddy's soul'.)"""
+    lines = [ln for ln in text.splitlines()
+             if not ln.lstrip().startswith(("#", ">"))]
+    return "\n".join(lines).strip()
+
+
 def load_persona(path: str = "persona.md") -> str:
     if os.path.exists(path):
         with open(path, "r") as f:
-            text = f.read().strip()
+            text = _strip_doc_meta(f.read())
             if text:
                 return text
     return DEFAULT_PERSONA

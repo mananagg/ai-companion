@@ -38,11 +38,22 @@ def _json_from_block(inner: str) -> Optional[Dict]:
         return None
 
 
+# Fallback: the 4-bit model sometimes drops the <tool_call> wrapper and emits
+# a bare {"name": ..., "arguments": {...}} object (occasionally after a leaked
+# special token). Strict shape required so ordinary JSON in prose can't be
+# misread as a call.
+BARE_CALL_RE = re.compile(
+    r'\{\s*"name"\s*:\s*"[\w\-.]+"\s*,\s*"arguments"\s*:\s*\{.*?\}\s*\}',
+    re.DOTALL)
+
+
 def parse_tool_calls(text: str) -> List[Dict]:
     """Extract tool calls from a model reply. Malformed JSON is skipped —
     the model just gets no result and can retry."""
     calls = []
+    spans = []
     for m in TOOL_BLOCK_RE.finditer(text or ""):
+        spans.append(m.span())
         obj = _json_from_block(m.group(1))
         if not obj:
             continue
@@ -56,6 +67,16 @@ def parse_tool_calls(text: str) -> List[Dict]:
                 args = {}
         if name:
             calls.append({"name": name, "arguments": args})
+    # Bare-JSON fallback, skipping regions already inside <tool_call> blocks.
+    for m in BARE_CALL_RE.finditer(text or ""):
+        if any(s <= m.start() < e for s, e in spans):
+            continue
+        try:
+            obj = json.loads(m.group(0))
+        except Exception:
+            continue
+        if set(obj.keys()) == {"name", "arguments"} and isinstance(obj["arguments"], dict):
+            calls.append({"name": obj["name"], "arguments": obj["arguments"]})
     return calls
 
 

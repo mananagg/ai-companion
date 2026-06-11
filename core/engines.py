@@ -236,6 +236,21 @@ class ParakeetMLXSTT(STTEngine):
 
 
 # ----------------------------- LLM -----------------------------
+_SPECIAL_TOKEN = re.compile(r"<\|\w+\|>")
+
+
+def _cut_at_special(piece: str):
+    """(text_before_marker, should_stop). The 4-bit model occasionally sails
+    past its real stop token, emits <|endoftext|> (not in mlx-lm's stop set),
+    and then HALLUCINATES a fake 'Human:' turn and answers itself. Cut
+    generation at the first special-token marker. Markers decode as a single
+    piece, so a per-piece check suffices."""
+    m = _SPECIAL_TOKEN.search(piece or "")
+    if not m:
+        return piece, False
+    return piece[:m.start()], True
+
+
 class MLXLLM(LLMEngine):
     def __init__(self, cfg):
         from mlx_lm import load
@@ -275,7 +290,8 @@ class MLXLLM(LLMEngine):
             self.max_tokens = saved
 
     def stream(self, messages: List[Dict[str, str]],
-               tools: list | None = None) -> Iterator[str]:
+               tools: list | None = None,
+               temperature: float | None = None) -> Iterator[str]:
         from mlx_lm import stream_generate
         from mlx_lm.sample_utils import make_sampler  # <-- version-sensitive
 
@@ -294,17 +310,33 @@ class MLXLLM(LLMEngine):
             messages, add_generation_prompt=True, tokenize=True,
             tools=tools or None,
         )
-        sampler = make_sampler(temp=self.temperature)
+        # Per-call temperature override: tool-followthrough rounds run near-
+        # greedy (protocol compliance), normal chat keeps the personality temp.
+        sampler = make_sampler(
+            temp=self.temperature if temperature is None else temperature)
 
         if not self.cache_enabled:
             for resp in stream_generate(
                 self.model, self.tokenizer, tokens,
                 max_tokens=self.max_tokens, sampler=sampler,  # <-- version-sensitive
             ):
-                yield resp.text
+                piece, stop = _cut_at_special(resp.text)
+                if piece:
+                    yield piece
+                if stop:
+                    break
             return
 
         from mlx_lm.models.cache import make_prompt_cache, trim_prompt_cache
+
+        # Integrity: the cache's actual KV offset must equal our bookkeeping.
+        # A drifted cache shifts every position and degrades output into
+        # protocol junk (<|im_start|> leaking mid-text) — reset, never limp.
+        if self._cache is not None:
+            offset = getattr(self._cache[0], "offset", None)
+            if offset is not None and offset != self._fed:
+                print(f"[ llm: cache offset drift ({offset} != {self._fed}) — reset ]")
+                self.reset_cache()
 
         # Verify the cached prefix still matches what we'd render now. An
         # append-only caller keeps this true; any divergence (compaction,
@@ -329,7 +361,11 @@ class MLXLLM(LLMEngine):
             max_tokens=self.max_tokens, sampler=sampler,
             prompt_cache=self._cache,
         ):
-            yield resp.text
+            piece, stop = _cut_at_special(resp.text)
+            if piece:
+                yield piece
+            if stop:
+                break
 
         # The cache now also holds KV for the freshly *generated* tokens.
         # Trim back to exactly the prompt we fed: next turn re-renders the
