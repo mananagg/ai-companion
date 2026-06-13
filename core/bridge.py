@@ -75,10 +75,26 @@ class WebSocketBridge(EventSink):
         self._loop.run_forever()
 
     async def _serve(self):
+        import logging
         import websockets
+        # Non-WebSocket hits (a browser opening the URL, a port probe) raise
+        # InvalidUpgrade and spam tracebacks. They're harmless — quiet them.
+        logging.getLogger("websockets.server").setLevel(logging.CRITICAL)
         self._server = await websockets.serve(
-            self._handler, self.host, self.port)
+            self._handler, self.host, self.port,
+            process_request=self._reject_plain_http)
         self._ready.set()
+
+    @staticmethod
+    async def _reject_plain_http(connection, request):
+        """Answer a plain HTTP GET with a friendly 426 instead of a stack
+        trace, so visiting the URL in a browser is graceful."""
+        import websockets
+        if request.headers.get("Upgrade", "").lower() != "websocket":
+            return connection.respond(
+                426, "This is the Companion WebSocket bridge. "
+                     "Connect the Swift app, not a browser.\n")
+        return None
 
     async def _handler(self, ws):
         self._clients.add(ws)
