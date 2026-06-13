@@ -236,7 +236,7 @@ class ConversationState:
 class StreamingPipelineEngine(DialogueEngine):
     def __init__(self, mic, stt: STTEngine, llm: LLMEngine,
                  tts: TTSEngine, memory: Memory, persona: str, sample_rate: int,
-                 half_duplex: bool = True, agent=None):
+                 half_duplex: bool = True, agent=None, sink=None):
         self.mic = mic
         self.stt = stt
         self.llm = llm
@@ -244,6 +244,10 @@ class StreamingPipelineEngine(DialogueEngine):
         self.memory = memory
         self.persona = persona
         self.sr = sample_rate
+        # UI event sink (Stage A5). NullSink = headless/voice-only.
+        from .bridge import NullSink
+        self.sink = sink or NullSink()
+        self._pending_say = None      # typed UI turn awaiting handling
         # A1.5: half_duplex=True suppresses mic during TTS to break the
         # AI-voice-loops-back feedback path. Re-enable spoken barge-in in A2
         # once we have echo cancellation.
@@ -271,10 +275,19 @@ class StreamingPipelineEngine(DialogueEngine):
             self.mic.stop()
 
     def _one_turn(self):
+        self.sink.emit({"type": "state", "value": "listening"})
+        # A typed turn from the UI preempts the mic (keyboard fallback). The
+        # mic wait aborts when one is pending; we then pop it here.
+        self._pending_say = None
         text = self._listen_and_transcribe()
+        if self._pending_say:
+            text = self._pending_say.strip()
+            self._pending_say = None
         if not text:
             return
         print(f"you> {text}")
+        self.sink.emit({"type": "user", "text": text})
+        self.sink.emit({"type": "state", "value": "thinking"})
 
         # Session brain: appends context (facts + recall) + the user message.
         # Compaction (rare) changes the prefix, so the LLM cache must reset.
@@ -322,7 +335,10 @@ class StreamingPipelineEngine(DialogueEngine):
         # Persist the *speakable* assistant text only — what the user actually
         # heard. Stage directions and tool-call machinery don't get persisted
         # into memory, so they can't come back as few-shot poison via recall.
-        self.state.end_turn(_strip_unspeakable(_strip_tool_calls(full)).strip())
+        spoken = _strip_unspeakable(_strip_tool_calls(full)).strip()
+        self.sink.emit({"type": "ai", "text": spoken})
+        self.sink.emit({"type": "state", "value": "idle"})
+        self.state.end_turn(spoken)
 
     def _listen_and_transcribe(self) -> str:
         """Capture one user utterance and transcribe it.
@@ -341,12 +357,24 @@ class StreamingPipelineEngine(DialogueEngine):
                 on_frame=self.stt.add_frame,
                 on_reset=lambda: (self.stt.end_stream(), self.stt.start_stream()),
                 endpoint_check=lambda: not _looks_incomplete(self.stt.partial_text()),
+                abort_check=self._poll_typed_input,
             )
             return self.stt.end_stream()
         # Non-streaming fallback: collect then transcribe (no partial mid-stream,
         # so no semantic endpointing — just the fixed silence window).
-        audio = self.mic.listen_utterance()
+        audio = self.mic.listen_utterance(abort_check=self._poll_typed_input)
+        if self._pending_say is not None:
+            return ""
         return self.stt.transcribe(audio, self.sr)
+
+    def _poll_typed_input(self) -> bool:
+        """True if a UI 'say' command is waiting — aborts the mic wait so a
+        typed turn is handled instead. The text is stashed for _one_turn."""
+        cmd = self.sink.next_command(timeout=0)
+        if cmd and cmd.get("cmd") == "say" and cmd.get("text"):
+            self._pending_say = cmd["text"]
+            return True
+        return False
 
     def _run_rounds(self, barge) -> str:
         """Generate-with-tools loop (A3). Each round: stream a reply (spoken
@@ -395,6 +423,8 @@ class StreamingPipelineEngine(DialogueEngine):
             any_calls = True
             for c in calls:
                 print(f"[ tool: {c['name']}({json.dumps(c['arguments'])[:120]}) ]")
+                self.sink.emit({"type": "tool", "name": c["name"],
+                                "args": c["arguments"]})
                 result = self.agent.execute(c["name"], c["arguments"])
                 self.state.add_tool_result(c["name"], result)
         return "\n".join(s for s in spoken_all if s).strip()
@@ -404,6 +434,7 @@ class StreamingPipelineEngine(DialogueEngine):
         one utterance, accept only an explicit yes. Anything ambiguous is a
         no — fail closed."""
         print(f"[ confirm? ] {prompt}")
+        self.sink.emit({"type": "confirm", "prompt": prompt})
         artifact = self.tts.synth(prompt)
         if artifact is not None:
             self.tts.play_audio(artifact, threading.Event())

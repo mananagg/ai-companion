@@ -140,7 +140,13 @@ def build_dialogue(cfg: Config):
     # Explicit config value always wins.
     half_duplex_cfg = cfg.get("audio", "half_duplex_during_tts", default=None)
     half_duplex = (aec is None) if half_duplex_cfg is None else half_duplex_cfg
+
+    from .bridge import build_sink
+    sink = build_sink(cfg)
+    if hasattr(sink, "start"):
+        sink.start()
+
     return dialogue_cls(
         mic, stt, llm, tts, memory, persona, sr,
-        half_duplex=half_duplex, agent=agent,
+        half_duplex=half_duplex, agent=agent, sink=sink,
     )

@@ -133,6 +133,12 @@ agent:
   mcp_servers: {}
   mcp_timeout_s: 30
 
+# ---- Stage A5: UI bridge (Swift shell connects here) ----
+ui:
+  enabled: false                 # true to expose the WebSocket bridge for the app
+  host: 127.0.0.1                # localhost only — never off-machine
+  port: 8765
+
 memory:
   engine: sqlite                 # simple (JSON, legacy) | sqlite (A2)
   sqlite:

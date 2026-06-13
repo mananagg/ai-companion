@@ -8,6 +8,7 @@ sentence-transformers # A2 embeddings for vector recall (all-MiniLM-L6-v2, dim 3
 ddgs                 # A3 web search (DuckDuckGo, no API key)
 requests             # A3 fetch_page
 mcp                  # A3 Model Context Protocol client (external tool servers)
+websockets           # A5 UI bridge (Swift shell connects over localhost WS)
 mlx-lm               # local LLM on Apple Silicon
 pyyaml               # config
 kokoro-onnx          # A1.5 neural TTS (warm, low-latency). Replaces macOS `say`.

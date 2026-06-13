@@ -258,7 +258,7 @@ class Microphone:
 
     # ---- capture one full utterance (blocking) ----
     def listen_utterance(self, on_frame=None, on_reset=None,
-                         endpoint_check=None) -> np.ndarray:
+                         endpoint_check=None, abort_check=None) -> np.ndarray:
         """Wait for speech to start, collect until a trailing silence, return
         the float32 audio of the utterance.
 
@@ -284,6 +284,14 @@ class Microphone:
         checked = False                 # endpoint_check is one-shot per pause
 
         while True:
+            # Abort while waiting for speech (e.g. UI typed a turn). Only
+            # honoured before speech starts, so we never cut a live utterance.
+            if not in_speech and abort_check is not None:
+                try:
+                    if abort_check():
+                        return np.zeros(0, dtype=np.float32)
+                except Exception:
+                    pass
             frame, speaking = self._pop_next_frame()
             if frame is None:
                 time.sleep(self.frame_ms / 1000)

@@ -36,12 +36,16 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--text", action="store_true",
                     help="text mode: same brain, no audio stack")
+    ap.add_argument("--ui", action="store_true",
+                    help="expose the WebSocket UI bridge for the Swift app")
     ap.add_argument("--config", default="config.yaml")
     args = ap.parse_args()
 
     cfg = Config.load(args.config)
     if args.text:
         cfg.set("dialogue", "engine", value="text_pipeline")
+    if args.ui:
+        cfg.set("ui", "enabled", value=True)
 
     print("loading models (first run downloads them)…")
     try:

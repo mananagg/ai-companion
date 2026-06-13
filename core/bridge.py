@@ -1,0 +1,134 @@
+"""UI bridge (Stage A5) — decouples the portable core from the Swift shell.
+
+The dialogue engine emits structured events to an EventSink; the Swift app
+connects to a local WebSocket and renders them (transcript, state orb, tool
+activity, memory). Default sink is a no-op, so headless/voice-only is
+unchanged. Bind is localhost-only — never exposed off-machine.
+
+Event shape (JSON):  {"type": <kind>, ...fields}
+  state      : {"value": "idle|listening|thinking|speaking"}
+  user       : {"text": ...}            transcript of the user
+  ai         : {"text": ...}            spoken assistant text (full turn)
+  ai_delta   : {"text": ...}            streamed token (live caption)
+  tool       : {"name":..., "args":..., "verdict":...}
+  confirm    : {"prompt": ...}          a confirm-before-harm ask
+  fact       : {"subject":..., "content":...}
+  notice     : {"text": ...}            misc status line
+
+Commands FROM the UI (client→server JSON):
+  {"cmd": "say", "text": ...}           inject a text turn (keyboard input)
+  {"cmd": "confirm", "value": true}     answer a pending confirm
+"""
+import asyncio
+import json
+import queue
+import threading
+from abc import ABC, abstractmethod
+from typing import Optional
+
+
+class EventSink(ABC):
+    @abstractmethod
+    def emit(self, event: dict) -> None: ...
+
+    def next_command(self, timeout: Optional[float] = None) -> Optional[dict]:
+        """Block for a UI command, or None. Default: no UI, no commands."""
+        return None
+
+
+class NullSink(EventSink):
+    """Headless default — drops events, yields no commands."""
+    def emit(self, event: dict) -> None:
+        pass
+
+
+class WebSocketBridge(EventSink):
+    """Runs an asyncio WebSocket server on a background thread. emit() is
+    thread-safe (called from the dialogue thread); commands from clients are
+    funneled into a thread-safe queue the engine can poll."""
+
+    def __init__(self, host: str = "127.0.0.1", port: int = 8765,
+                 history: int = 200):
+        self.host = host
+        self.port = port
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._thread: Optional[threading.Thread] = None
+        self._clients: set = set()
+        self._cmd_q: "queue.Queue[dict]" = queue.Queue()
+        # Replay buffer so a UI connecting mid-session sees recent context.
+        self._history: list = []
+        self._history_max = history
+        self._ready = threading.Event()
+
+    # ---- lifecycle ----
+    def start(self):
+        self._thread = threading.Thread(target=self._run, name="ui-bridge",
+                                         daemon=True)
+        self._thread.start()
+        self._ready.wait(timeout=5)
+        print(f"[ ui: bridge on ws://{self.host}:{self.port} ]")
+
+    def _run(self):
+        self._loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(self._loop)
+        self._loop.run_until_complete(self._serve())
+        self._loop.run_forever()
+
+    async def _serve(self):
+        import websockets
+        self._server = await websockets.serve(
+            self._handler, self.host, self.port)
+        self._ready.set()
+
+    async def _handler(self, ws):
+        self._clients.add(ws)
+        try:
+            for ev in list(self._history):            # replay
+                await ws.send(json.dumps(ev))
+            async for raw in ws:
+                try:
+                    msg = json.loads(raw)
+                except Exception:
+                    continue
+                if isinstance(msg, dict) and "cmd" in msg:
+                    self._cmd_q.put(msg)
+        except Exception:
+            pass
+        finally:
+            self._clients.discard(ws)
+
+    # ---- EventSink ----
+    def emit(self, event: dict) -> None:
+        self._history.append(event)
+        if len(self._history) > self._history_max:
+            self._history = self._history[-self._history_max:]
+        if self._loop is None:
+            return
+        data = json.dumps(event)
+        async def _broadcast():
+            dead = []
+            for ws in self._clients:
+                try:
+                    await ws.send(data)
+                except Exception:
+                    dead.append(ws)
+            for ws in dead:
+                self._clients.discard(ws)
+        try:
+            asyncio.run_coroutine_threadsafe(_broadcast(), self._loop)
+        except Exception:
+            pass
+
+    def next_command(self, timeout: Optional[float] = None) -> Optional[dict]:
+        try:
+            return self._cmd_q.get(timeout=timeout)
+        except queue.Empty:
+            return None
+
+
+def build_sink(cfg) -> EventSink:
+    u = cfg.section("ui")
+    if not u.get("enabled", False):
+        return NullSink()
+    return WebSocketBridge(host=u.get("host", "127.0.0.1"),
+                           port=int(u.get("port", 8765)))
