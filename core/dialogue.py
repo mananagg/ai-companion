@@ -104,6 +104,12 @@ _ACTION_NUDGE = (
     "asked — no prose. Emit the <tool_call> block now."
 )
 
+_SEARCH_NUDGE = (
+    "That question is about current events and you answered without "
+    "searching. Your next reply must be ONLY a web_search tool call. Do not "
+    "answer from memory."
+)
+
 
 def _strip_tool_calls(text: str) -> str:
     """Remove tool-call machinery from a reply — it's protocol, not speech,
@@ -146,6 +152,15 @@ def _looks_incomplete(text: str) -> bool:
     if last_word in _CONTINUATION_WORDS:
         return True
     return False
+
+
+# Queries about the present — the model must SEARCH, not answer from its
+# stale training. "did X happen yesterday", "latest", "current price", etc.
+_TEMPORAL_QUERY = re.compile(
+    r"\b(today|yesterday|tomorrow|tonight|right now|currently|current|latest|"
+    r"recent(?:ly)?|this (?:week|month|year|morning)|breaking|news|headline|"
+    r"weather|price|stock|score|now|just (?:happened|announced|released)|"
+    r"as of|up to date|these days)\b", re.IGNORECASE)
 
 
 class ConversationState:
@@ -229,6 +244,13 @@ class ConversationState:
                 "\n".join(f'- "{r["content"]}"' for r in relevant) +
                 "\nWeave these in only if relevant. Don't recite them or say "
                 "'I remember you said…' — just talk like someone who knows them."
+            )
+        if _TEMPORAL_QUERY.search(user_text):
+            parts.append(
+                "This question is about current/recent events. Your training "
+                "is stale — you MUST call web_search and answer from the "
+                "results. Do NOT answer from memory or claim something hasn't "
+                "happened; if unsure whether something is recent, search."
             )
         return "\n\n".join(parts)
 
@@ -392,6 +414,7 @@ class StreamingPipelineEngine(DialogueEngine):
         nudged = False
         round_temp = None
         any_calls = False
+        self._round_tools = []
         user_text = next((m["content"] for m in reversed(self.state.messages)
                           if m["role"] == "user"), "")
         for _ in range(max_rounds):
@@ -408,8 +431,12 @@ class StreamingPipelineEngine(DialogueEngine):
                 # for one and the whole turn fired nothing.
                 nudge = None
                 if self.agent and not nudged:
+                    searched = any(c in ("web_search", "fetch_page")
+                                   for c in self._round_tools)
                     if _UNKEPT_PROMISE.search(_strip_tool_calls(full)):
                         nudge = _PROMISE_NUDGE
+                    elif not searched and _TEMPORAL_QUERY.search(user_text):
+                        nudge = _SEARCH_NUDGE
                     elif (not any_calls
                           and _USER_ACTION_REQUEST.search(user_text)):
                         nudge = _ACTION_NUDGE
@@ -423,6 +450,7 @@ class StreamingPipelineEngine(DialogueEngine):
             any_calls = True
             for c in calls:
                 print(f"[ tool: {c['name']}({json.dumps(c['arguments'])[:120]}) ]")
+                self._round_tools.append(c["name"])
                 self.sink.emit({"type": "tool", "name": c["name"],
                                 "args": c["arguments"]})
                 result = self.agent.execute(c["name"], c["arguments"])
@@ -629,6 +657,7 @@ class TextPipelineEngine(DialogueEngine):
         nudged = False
         round_temp = None
         any_calls = False
+        round_tools = []
         for _ in range(max_rounds):
             full = "".join(self.llm.stream(self.state.messages, tools=tools,
                                            temperature=round_temp))
@@ -639,8 +668,12 @@ class TextPipelineEngine(DialogueEngine):
             if not calls:
                 nudge = None
                 if self.agent and not nudged:
+                    searched = any(c in ("web_search", "fetch_page")
+                                   for c in round_tools)
                     if _UNKEPT_PROMISE.search(_strip_tool_calls(full)):
                         nudge = _PROMISE_NUDGE
+                    elif not searched and _TEMPORAL_QUERY.search(text):
+                        nudge = _SEARCH_NUDGE
                     elif (not any_calls
                           and _USER_ACTION_REQUEST.search(text)):
                         nudge = _ACTION_NUDGE
@@ -654,6 +687,7 @@ class TextPipelineEngine(DialogueEngine):
             any_calls = True
             for c in calls:
                 print(f"[ tool: {c['name']}({json.dumps(c['arguments'])[:100]}) ]")
+                round_tools.append(c["name"])
                 result = self.agent.execute(c["name"], c["arguments"])
                 self.state.add_tool_result(c["name"], result)
 

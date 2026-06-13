@@ -139,6 +139,7 @@ class ParakeetMLXSTT(STTEngine):
         self._stream_context_size = tuple(p.get("stream_context_size", [64, 64]))
         self._stream_buf: list = []
         self._stream_buf_len = 0
+        self._full_audio: list = []
 
     def transcribe(self, audio: np.ndarray, sample_rate: int) -> str:
         if len(audio) / float(sample_rate) < 0.4:
@@ -181,14 +182,18 @@ class ParakeetMLXSTT(STTEngine):
         self._transcriber = self._stream_ctx.__enter__()
         self._stream_buf = []
         self._stream_buf_len = 0
+        self._full_audio = []          # complete utterance, for accurate final pass
 
     def add_frame(self, frame: np.ndarray) -> None:
         if self._transcriber is None:
             return
-        # Cheap: just append to the local buffer. The expensive Parakeet call
-        # only fires when we've accumulated ~stream_chunk_ms of audio.
-        self._stream_buf.append(frame.astype(np.float32))
-        self._stream_buf_len += len(frame)
+        f = frame.astype(np.float32)
+        # Keep the raw audio: streaming gives a fast partial for endpointing,
+        # but the FINAL transcript is re-run over the whole utterance with full
+        # context (far more accurate — small streaming context loses words).
+        self._full_audio.append(f)
+        self._stream_buf.append(f)
+        self._stream_buf_len += len(f)
         if self._stream_buf_len >= self._stream_chunk_samples:
             self._flush_stream_buf()
 
@@ -216,23 +221,23 @@ class ParakeetMLXSTT(STTEngine):
     def end_stream(self) -> str:
         if self._transcriber is None:
             return ""
+        full = self._full_audio
         try:
-            # Flush whatever's left in the buffer before reading the final result.
-            self._flush_stream_buf()
-            result = self._transcriber.result
-            text = (getattr(result, "text", "") or "").strip()
-        finally:
             try:
                 self._stream_ctx.__exit__(None, None, None)
             except Exception:
                 pass
+        finally:
             self._stream_ctx = None
             self._transcriber = None
             self._stream_buf = []
             self._stream_buf_len = 0
-        if _looks_like_whisper_hallucination(text):
+            self._full_audio = []
+        if not full:
             return ""
-        return text
+        # Accurate final pass: full-context transcription over the whole
+        # utterance, not the chunked streaming result.
+        return self.transcribe(np.concatenate(full), self._expected_sr)
 
 
 # ----------------------------- LLM -----------------------------
