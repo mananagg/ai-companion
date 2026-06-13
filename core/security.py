@@ -131,6 +131,41 @@ class Verdict:
     reason: str = ""
 
 
+# Shell commands that are never run, regardless of confirmation. Irreversible
+# damage, privilege escalation, or remote-code execution. Conservative by
+# design — a denied legit command is a nuisance; a permitted one is a breach.
+_SHELL_DENY = [
+    re.compile(r"\bsudo\b", re.I),
+    re.compile(r"\bsu\b", re.I),
+    re.compile(r"\brm\s+(-[a-z]*\s+)*(-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r)", re.I),
+    re.compile(r"\brm\s+.*\s+/(\s|$)", re.I),
+    re.compile(r"\b(mkfs|dd|diskutil\s+erase|fdisk)\b", re.I),
+    re.compile(r":\(\)\s*\{", re.I),                      # fork bomb
+    re.compile(r"\b(curl|wget)\b.*\|\s*(sh|bash|zsh|python)", re.I),  # pipe-to-shell
+    re.compile(r"\bsecurity\b.*\b(find|dump|export)", re.I),  # keychain CLI
+    re.compile(r"\bchmod\s+(-R\s+)?[0-7]*7[0-7]*\s+/", re.I),
+    re.compile(r"\b(launchctl|crontab)\b.*\b(load|-e|remove)", re.I),
+    re.compile(r">\s*/dev/(disk|rdisk)", re.I),
+    re.compile(r"\bnc\b.*-e", re.I),                      # netcat reverse shell
+    re.compile(r"\beval\b", re.I),
+]
+
+
+def screen_shell(command: str, policy: "SecurityPolicy") -> Optional[str]:
+    """Return a deny-reason for a shell command, or None if it may proceed
+    (still subject to CONFIRM). Catches dangerous patterns + sensitive paths."""
+    cmd = command or ""
+    for pat in _SHELL_DENY:
+        if pat.search(cmd):
+            return f"blocked dangerous shell pattern: {pat.pattern}"
+    # Path tokens pointing into deny zones.
+    for tok in re.findall(r"(?:~|/)[\w./\-]+", cmd):
+        reason = policy._path_denied(tok)
+        if reason:
+            return reason
+    return None
+
+
 class SecurityPolicy:
     """Classifies a tool call into ALLOW / CONFIRM / DENY. Pure function of
     (tool spec, args) + the configured workspace. No side effects."""

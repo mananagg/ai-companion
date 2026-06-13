@@ -110,6 +110,16 @@ agent:
       enabled: true                      # free inside workspace; confirms elsewhere
     list_dir:
       enabled: true
+    # macOS native (Batch 2). Reads + low-harm writes run free; calendar
+    # creation confirms; run_shell is opt-in, confirm-gated + hard denylist.
+    notes_create:    {enabled: true}
+    notes_list:      {enabled: true}
+    reminder_create: {enabled: true}
+    calendar_list:   {enabled: true}
+    calendar_create: {enabled: true}
+    open_app:        {enabled: true}
+    open_path:       {enabled: true}
+    run_shell:       {enabled: false}    # set true to allow gated shell access
   # External MCP servers (the ecosystem). Each server's tools register into
   # the SAME gated registry: default_risk confirm (spoken yes) unless a tool
   # is explicitly relaxed. String args are path-scanned against deny zones.

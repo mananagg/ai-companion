@@ -89,6 +89,11 @@ def _build_agent(cfg: Config):
     if not ok:
         print(f"[ agent: ⚠ AUDIT LOG TAMPER CHECK FAILED — {msg} ]")
     registry = build_registry(cfg, resolve=policy.resolve)
+    # macOS native tools (Notes/Reminders/Calendar/open/shell). No-op off-Mac.
+    from .macos_tools import register_macos_tools
+    mac_added = register_macos_tools(registry, cfg, policy.resolve, policy)
+    if mac_added:
+        print(f"[ agent: macos tools={mac_added} ]")
     # MCP servers from config: third-party tools, same cage. Default CONFIRM.
     servers = a.get("mcp_servers") or {}
     if servers:

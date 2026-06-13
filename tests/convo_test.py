@@ -37,6 +37,12 @@ def build(tmp):
     cfg.set("memory", "simple", "path", value=tmp + "/absent.json")
     cfg.set("agent", "workspace", value=tmp + "/workspace")
     cfg.set("agent", "audit_log", value=tmp + "/audit.log")
+    # Hermetic: disable macOS native tools so the battery never touches the
+    # real Notes/Calendar/Reminders apps (and routing stays deterministic).
+    for t in ("notes_create", "notes_list", "reminder_create",
+              "calendar_list", "calendar_create", "open_app",
+              "open_path", "run_shell"):
+        cfg.set("agent", "tools", t, "enabled", value=False)
     return build_dialogue(cfg)
 
 

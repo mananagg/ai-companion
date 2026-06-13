@@ -1,0 +1,247 @@
+"""macOS control tools (Batch 2) — AppleScript/osascript backed.
+
+All register into the SAME gated registry: reads are ALLOW, low-harm writes
+(notes, reminders) ALLOW, schedule/calendar creation CONFIRM, shell CONFIRM
+plus a hard denylist (security.screen_shell). Native, no extra deps; fits the
+portable-core + thin-adapter rule (this file is the only macOS-specific tool
+module — guarded so a non-Mac host simply gets no macOS tools).
+"""
+import subprocess
+import sys
+
+from .security import Risk, ToolSpec, screen_shell
+from .tools import DATA_FRAME_HEADER, Tool
+
+_OSA_TIMEOUT = 15
+_SHELL_TIMEOUT = 30
+
+
+def _osascript(script: str) -> str:
+    try:
+        p = subprocess.run(
+            ["osascript", "-e", script],
+            capture_output=True, text=True, timeout=_OSA_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        return "error: AppleScript timed out"
+    except Exception as e:
+        return f"error: {e}"
+    if p.returncode != 0:
+        return f"error: {p.stderr.strip() or 'AppleScript failed'}"
+    return p.stdout.strip()
+
+
+def _q(s: str) -> str:
+    """Escape a python string for embedding in an AppleScript double-quoted
+    literal — prevents script injection via tool arguments."""
+    return (s or "").replace("\\", "\\\\").replace('"', '\\"')
+
+
+# ----------------------------- Notes -----------------------------
+def make_note_create_tool() -> Tool:
+    def notes_create(title: str, body: str = "") -> str:
+        script = (
+            f'tell application "Notes" to make new note '
+            f'with properties {{name:"{_q(title)}", body:"{_q(body)}"}}'
+        )
+        out = _osascript(script)
+        return out if out.startswith("error:") else f"Saved note '{title}' to Apple Notes."
+
+    return Tool(
+        spec=ToolSpec("notes_create", base_risk=Risk.ALLOW),
+        description="Create a note in Apple Notes with a title and body text.",
+        parameters={"type": "object", "properties": {
+            "title": {"type": "string"},
+            "body": {"type": "string"},
+        }, "required": ["title"]},
+        fn=notes_create,
+    )
+
+
+def make_note_list_tool(limit: int = 15) -> Tool:
+    def notes_list() -> str:
+        out = _osascript(
+            'tell application "Notes" to get name of notes of default account')
+        if out.startswith("error:"):
+            return out
+        names = [n.strip() for n in out.split(",") if n.strip()][:limit]
+        return DATA_FRAME_HEADER + ("\n".join(names) or "(no notes)")
+
+    return Tool(
+        spec=ToolSpec("notes_list", base_risk=Risk.ALLOW),
+        description="List the titles of recent notes in Apple Notes.",
+        parameters={"type": "object", "properties": {}},
+        fn=notes_list,
+    )
+
+
+# ----------------------------- Reminders -----------------------------
+def make_reminder_create_tool() -> Tool:
+    def reminder_create(text: str) -> str:
+        script = (
+            f'tell application "Reminders" to make new reminder '
+            f'with properties {{name:"{_q(text)}"}}'
+        )
+        out = _osascript(script)
+        return out if out.startswith("error:") else f"Added reminder: {text}"
+
+    return Tool(
+        spec=ToolSpec("reminder_create", base_risk=Risk.ALLOW),
+        description="Add a reminder to Apple Reminders.",
+        parameters={"type": "object", "properties": {
+            "text": {"type": "string"}}, "required": ["text"]},
+        fn=reminder_create,
+    )
+
+
+# ----------------------------- Calendar -----------------------------
+def make_calendar_list_tool() -> Tool:
+    def calendar_list(days: int = 7) -> str:
+        days = max(1, min(int(days or 7), 31))
+        script = (
+            'set output to ""\n'
+            f'set theStart to current date\n'
+            f'set theEnd to (current date) + ({days} * days)\n'
+            'tell application "Calendar"\n'
+            '  repeat with c in calendars\n'
+            '    repeat with e in (every event of c whose start date is '
+            'greater than theStart and start date is less than theEnd)\n'
+            '      set output to output & (summary of e) & " — " & '
+            '(start date of e as string) & linefeed\n'
+            '    end repeat\n'
+            '  end repeat\n'
+            'end tell\n'
+            'return output'
+        )
+        out = _osascript(script)
+        if out.startswith("error:"):
+            return out
+        return DATA_FRAME_HEADER + (out or "(no upcoming events)")
+
+    return Tool(
+        spec=ToolSpec("calendar_list", base_risk=Risk.ALLOW),
+        description="List upcoming Calendar events for the next N days (default 7).",
+        parameters={"type": "object", "properties": {
+            "days": {"type": "integer"}}},
+        fn=calendar_list,
+    )
+
+
+def make_calendar_create_tool() -> Tool:
+    def calendar_create(title: str, start: str, end: str = "") -> str:
+        # start/end as AppleScript date strings; model is told to pass natural
+        # dates. CONFIRM-gated, so a misparse is caught by the user.
+        end_clause = f', end date:(date "{_q(end)}")' if end else ""
+        script = (
+            'tell application "Calendar" to tell calendar 1 to make new event '
+            f'with properties {{summary:"{_q(title)}", '
+            f'start date:(date "{_q(start)}"){end_clause}}}'
+        )
+        out = _osascript(script)
+        return out if out.startswith("error:") else f"Added '{title}' to your calendar."
+
+    return Tool(
+        spec=ToolSpec("calendar_create", base_risk=Risk.CONFIRM),
+        description="Create a Calendar event. start/end are date strings like "
+                    "'June 15, 2026 3:00 PM'.",
+        parameters={"type": "object", "properties": {
+            "title": {"type": "string"},
+            "start": {"type": "string"},
+            "end": {"type": "string"},
+        }, "required": ["title", "start"]},
+        fn=calendar_create,
+    )
+
+
+# ----------------------------- Open app / path -----------------------------
+def make_open_app_tool() -> Tool:
+    def open_app(name: str) -> str:
+        out = _osascript(f'tell application "{_q(name)}" to activate')
+        return out if out.startswith("error:") else f"Opened {name}."
+
+    return Tool(
+        spec=ToolSpec("open_app", base_risk=Risk.ALLOW),
+        description="Open or focus a macOS application by name.",
+        parameters={"type": "object", "properties": {
+            "name": {"type": "string"}}, "required": ["name"]},
+        fn=open_app,
+    )
+
+
+def make_open_path_tool(resolve) -> Tool:
+    def open_path(path: str) -> str:
+        p = resolve(path)
+        try:
+            subprocess.run(["open", p], check=True, timeout=10,
+                           capture_output=True)
+        except Exception as e:
+            return f"error: could not open {path}: {e}"
+        return f"Opened {p}."
+
+    return Tool(
+        # path_args triggers deny-zone scanning; opening is reversible → ALLOW.
+        spec=ToolSpec("open_path", base_risk=Risk.ALLOW, path_args=("path",)),
+        description="Open a file or folder in its default app / Finder.",
+        parameters={"type": "object", "properties": {
+            "path": {"type": "string"}}, "required": ["path"]},
+        fn=open_path,
+    )
+
+
+# ----------------------------- Shell -----------------------------
+def make_shell_tool(policy) -> Tool:
+    def run_shell(command: str) -> str:
+        reason = screen_shell(command, policy)
+        if reason:
+            return f"BLOCKED by security policy: {reason}. Tell the user plainly."
+        try:
+            p = subprocess.run(
+                command, shell=True, capture_output=True, text=True,
+                timeout=_SHELL_TIMEOUT, cwd=policy.workspace or None,
+            )
+        except subprocess.TimeoutExpired:
+            return "error: command timed out"
+        except Exception as e:
+            return f"error: {e}"
+        out = (p.stdout or "") + (("\n" + p.stderr) if p.stderr else "")
+        return DATA_FRAME_HEADER + (out.strip()[:3000] or f"(exit {p.returncode}, no output)")
+
+    return Tool(
+        # CONFIRM is the floor; screen_shell hard-denies dangerous patterns
+        # before execution regardless of confirmation.
+        spec=ToolSpec("run_shell", base_risk=Risk.CONFIRM),
+        description="Run a shell command in the workspace and return its "
+                    "output. For safe, reversible commands only.",
+        parameters={"type": "object", "properties": {
+            "command": {"type": "string"}}, "required": ["command"]},
+        fn=run_shell,
+    )
+
+
+def register_macos_tools(reg, cfg, resolve, policy):
+    """Register macOS tools per config. No-op on non-Mac hosts."""
+    if sys.platform != "darwin":
+        return []
+    t = cfg.section("agent", "tools")
+    added = []
+
+    def on(key, default=True):
+        return (t.get(key, {}) or {}).get("enabled", default)
+
+    builders = {
+        "notes_create": lambda: make_note_create_tool(),
+        "notes_list": lambda: make_note_list_tool(),
+        "reminder_create": lambda: make_reminder_create_tool(),
+        "calendar_list": lambda: make_calendar_list_tool(),
+        "calendar_create": lambda: make_calendar_create_tool(),
+        "open_app": lambda: make_open_app_tool(),
+        "open_path": lambda: make_open_path_tool(resolve),
+        "run_shell": lambda: make_shell_tool(policy),
+    }
+    for key, build in builders.items():
+        # shell is opt-IN (default off); the rest default on.
+        if on(key, default=(key != "run_shell")):
+            tool = build()
+            reg.register(tool)
+            added.append(tool.spec.name)
+    return added

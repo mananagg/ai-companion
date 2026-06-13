@@ -255,6 +255,16 @@ Each phase ships something usable. Don't start a phase before the previous one f
 - **Tools:** **ScreenCaptureKit** (Mac) · a local vision-capable model.
 - **Exit criteria:** "what is this panel doing?" / "walk me through this" works from live screen context.
 
+### 8.5b Stage A4.5 — Emotions (the *Her* soul) **[ADDED]**
+- **Goal:** the AI *feels* — affect that persists, evolves, and shapes both word choice and voice. The single biggest lever on the Samantha effect.
+- **Requirements:**
+  - **Affect state** — a small persisted vector (valence · energy · intimacy · warmth · curiosity · playfulness) in `memory.db`, decays toward baseline, updates per turn (rules now → LLM-as-judge later).
+  - **Behavior shaping** — current affect injected into the system prompt each turn.
+  - **Expressive voice** — swap flat Kokoro for **Chatterbox / Orpheus** (emotion-exaggeration control); pipe affect → synth params (tired = low energy, warm = bright).
+  - **Natural disfluencies** — human-grade "mhm / hmm / oh" via tuned pronunciations or recorded clips.
+- **Tools:** Chatterbox / Orpheus TTS · affect engine in `core/` · (later) a small dedicated affect model, or our own trained model if open ones fall short.
+- **Exit criteria:** it sounds and behaves like it has a mood that remembers you, not a flat TTS reading text.
+
 ### 8.6 Stage A5 — The *Her* UI/UX + packaging
 - **Goal:** an ambient, calm, voice-first presence; ship a real installable app.
 - **Requirements:** minimal *Her*-style UI (warm, quiet, presence over chrome); keyboard/trackpad as optional peripheral, not the default path; distributable, signed, notarized build.
