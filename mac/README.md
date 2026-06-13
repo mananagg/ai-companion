@@ -4,15 +4,17 @@ Thin SwiftUI front-end over the portable Python core. The core does all the
 work (voice, memory, tools); this app just connects to its WebSocket bridge
 and renders presence + transcript + tool activity, with a keyboard fallback.
 
-## Run
+## Run (no terminal needed)
 
-1. Start the core with the bridge enabled:
-   ```bash
-   .venv/bin/python run.py --ui          # voice + bridge on ws://127.0.0.1:8765
-   ```
-2. Open the app in Xcode and run it (⌘R). It connects to the bridge,
-   shows the state orb (idle/listening/thinking/speaking), live transcript,
-   recent tool calls, and surfaces confirm-before-harm prompts as a Yes/No bar.
+Just **⌘R** in Xcode. The app launches the Python core itself (`run.py --ui`),
+waits for the bridge, and connects — green dot = connected. Orb shows state
+(idle/listening/thinking/speaking); transcript + tool chips + confirm bar
+update live. Quitting the app stops the core.
+
+- The core path defaults to `~/EGO/ai-companion`. If yours differs, set a
+  `COMPANION_ROOT` env var in the scheme (Product → Scheme → Edit → Run →
+  Arguments → Environment Variables).
+- First launch takes ~10s while models load (the app retries until ready).
 
 ## Creating the Xcode project (one-time)
 
@@ -21,7 +23,12 @@ These `.swift` files are the sources. To build:
 - Xcode → New → Project → macOS → App
   - Product Name: **Companion**, Interface: **SwiftUI**, Language: **Swift**
 - Delete the auto-generated `ContentView.swift` / `<App>.swift`
-- Drag the four files in `Companion/` into the project (check *Copy if needed*)
+- Drag the **five** files in `Companion/` into the project (check *Copy if needed*):
+  `CompanionApp.swift`, `ContentView.swift`, `OrbView.swift`,
+  `BridgeClient.swift`, `CoreProcess.swift`
+- **Turn OFF App Sandbox** — target → Signing & Capabilities → remove
+  **App Sandbox** (✕). Required so the app can spawn the Python core and open
+  the localhost socket. (Local dev tool, not App Store.)
 - Run (⌘R)
 
 No third-party packages — only SwiftUI + Foundation (URLSessionWebSocketTask).

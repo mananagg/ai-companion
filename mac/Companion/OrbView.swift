@@ -1,35 +1,37 @@
 import SwiftUI
 
-/// The ambient presence — a soft pulsing orb whose color/animation reflects
-/// state. Her-style: calm, warm, presence over chrome.
+/// Ambient presence — a soft pulsing ring whose color reflects state.
+/// Lightweight: one gradient, a single scale animation, no heavy blur
+/// (the old radial-blur stack was GPU-heavy).
 struct OrbView: View {
     let state: BridgeClient.AppState
     @State private var pulse = false
 
     private var tint: Color {
         switch state {
-        case .idle:      return Color(red: 0.55, green: 0.60, blue: 0.75)
-        case .listening: return Color(red: 0.40, green: 0.75, blue: 0.85)
-        case .thinking:  return Color(red: 0.85, green: 0.70, blue: 0.45)
-        case .speaking:  return Color(red: 0.95, green: 0.55, blue: 0.50)
+        case .idle:      return Color(red: 0.55, green: 0.60, blue: 0.78)
+        case .listening: return Color(red: 0.38, green: 0.76, blue: 0.86)
+        case .thinking:  return Color(red: 0.92, green: 0.72, blue: 0.40)
+        case .speaking:  return Color(red: 0.96, green: 0.52, blue: 0.48)
         }
     }
 
     var body: some View {
         ZStack {
             Circle()
-                .fill(RadialGradient(colors: [tint.opacity(0.9), tint.opacity(0.15)],
-                                     center: .center, startRadius: 4, endRadius: 130))
-                .frame(width: 220, height: 220)
-                .blur(radius: 8)
-                .scaleEffect(pulse ? 1.06 : 0.94)
-                .animation(.easeInOut(duration: state == .idle ? 3.5 : 1.2)
-                            .repeatForever(autoreverses: true), value: pulse)
+                .fill(tint.opacity(0.16))
+                .frame(width: 180, height: 180)
+                .scaleEffect(pulse ? 1.08 : 0.96)
             Circle()
-                .fill(tint.opacity(0.85))
-                .frame(width: 90, height: 90)
-                .blur(radius: 2)
+                .fill(
+                    LinearGradient(colors: [tint, tint.opacity(0.65)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                )
+                .frame(width: 96, height: 96)
+                .shadow(color: tint.opacity(0.5), radius: 12)
         }
+        .animation(.easeInOut(duration: state == .idle ? 3.0 : 1.1)
+                    .repeatForever(autoreverses: true), value: pulse)
         .onAppear { pulse = true }
         .accessibilityLabel("Assistant \(state.rawValue)")
     }

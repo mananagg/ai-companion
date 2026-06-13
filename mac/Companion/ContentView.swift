@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ContentView: View {
     @StateObject private var bridge = BridgeClient()
+    @StateObject private var core = CoreProcess()
     @State private var draft = ""
 
     var body: some View {
@@ -68,7 +69,23 @@ struct ContentView: View {
         }
         .frame(minWidth: 720, minHeight: 480)
         .overlay(alignment: .bottom) { confirmBar }
-        .onAppear { bridge.connect() }
+        .onAppear(perform: boot)
+        .onDisappear { core.stop() }
+    }
+
+    /// Launch the core, then connect once the bridge is up (retry until then).
+    private func boot() {
+        core.start()
+        connectWhenReady(attempt: 0)
+    }
+
+    private func connectWhenReady(attempt: Int) {
+        bridge.connect()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+            if !bridge.connected && attempt < 20 {
+                connectWhenReady(attempt: attempt + 1)
+            }
+        }
     }
 
     private func sendDraft() {

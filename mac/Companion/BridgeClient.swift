@@ -33,16 +33,25 @@ final class BridgeClient: ObservableObject {
     }
 
     func connect() {
+        // Idempotent: don't stack tasks while one is live/connecting.
+        guard task == nil else { return }
         let t = URLSession.shared.webSocketTask(with: url)
         self.task = t
         t.resume()
-        connected = true
-        receive()
+        receive()          // `connected` flips true on first successful frame
     }
 
     func disconnect() {
         task?.cancel(with: .goingAway, reason: nil)
+        task = nil
         connected = false
+    }
+
+    /// Tear down a dead task so the next connect() can retry (core still booting).
+    private func failed() {
+        connected = false
+        task?.cancel()
+        task = nil
     }
 
     /// Inject a typed turn (keyboard input — voice stays primary).
@@ -65,10 +74,11 @@ final class BridgeClient: ObservableObject {
             guard let self else { return }
             switch result {
             case .failure:
-                Task { @MainActor in self.connected = false }
+                Task { @MainActor in self.failed() }   // let boot retry reconnect
             case .success(let message):
-                if case .string(let text) = message {
-                    Task { @MainActor in self.handle(text) }
+                Task { @MainActor in
+                    self.connected = true
+                    if case .string(let text) = message { self.handle(text) }
                 }
                 self.receive()   // keep listening
             }
