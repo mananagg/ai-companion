@@ -45,6 +45,38 @@ def _looks_like_whisper_hallucination(text: str) -> bool:
     return norm in _WHISPER_HALLUCINATIONS
 
 
+class WhisperMLXSTT(STTEngine):
+    """OpenAI Whisper large-v3-turbo via MLX (Metal-accelerated). Markedly
+    more accurate than Parakeet 0.6B on proper nouns / hard words, at higher
+    latency (~RTF 0.2-0.4 on M4). Batch-only (no streaming): full utterance
+    in, text out — which is exactly what we want for accuracy."""
+
+    supports_streaming = False
+
+    def __init__(self, cfg):
+        import mlx_whisper  # noqa: F401  (import-time check)
+        w = cfg.section("stt", "whisper_mlx")
+        self.repo = w.get("model", "mlx-community/whisper-large-v3-turbo")
+        self.language = w.get("language", "en")
+        self._mlx_whisper = __import__("mlx_whisper")
+        # Warm the model so the first real utterance isn't slow.
+        try:
+            self._mlx_whisper.transcribe(
+                np.zeros(8000, dtype=np.float32),
+                path_or_hf_repo=self.repo, language=self.language)
+        except Exception:
+            pass
+
+    def transcribe(self, audio: np.ndarray, sample_rate: int) -> str:
+        if len(audio) / float(sample_rate) < 0.4:
+            return ""
+        r = self._mlx_whisper.transcribe(
+            audio.astype(np.float32), path_or_hf_repo=self.repo,
+            language=self.language)
+        text = (r.get("text") or "").strip()
+        return "" if _looks_like_whisper_hallucination(text) else text
+
+
 # ----------------------------- STT -----------------------------
 class FasterWhisperSTT(STTEngine):
     def __init__(self, cfg):

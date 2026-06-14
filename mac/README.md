@@ -24,7 +24,7 @@ These `.swift` files are the sources. To build:
   - Product Name: **Companion**, Interface: **SwiftUI**, Language: **Swift**
 - Delete the auto-generated `ContentView.swift` / `<App>.swift`
 - Drag the **five** files in `Companion/` into the project (check *Copy if needed*):
-  `CompanionApp.swift`, `ContentView.swift`, `OrbView.swift`,
+  `CompanionApp.swift`, `MyraView.swift`, `RingShape.swift`,
   `BridgeClient.swift`, `CoreProcess.swift`
 - **Turn OFF App Sandbox** — target → Signing & Capabilities → remove
   **App Sandbox** (✕). Required so the app can spawn the Python core and open

@@ -8,9 +8,14 @@ dialogue:
   engine: streaming_pipeline     # streaming_pipeline | full_duplex (future PersonaPlex/Moshi-class)
 
 stt:
-  engine: parakeet_mlx           # parakeet_mlx (MLX-native, ~5-10x faster) | faster_whisper (CPU fallback)
+  engine: whisper_mlx            # whisper_mlx (most accurate) | parakeet_mlx (fastest) | faster_whisper (CPU)
+  whisper_mlx:
+    # large-v3-turbo: best accuracy on names/hard words, Metal-accelerated.
+    # ~1.5GB download on first run. Higher latency than Parakeet but worth it.
+    model: mlx-community/whisper-large-v3-turbo
+    language: en
   parakeet_mlx:
-    # 0.6B TDT v3. Triggers a ~600MB download on first run.
+    # 0.6B TDT v3. Fast/streaming, but weaker on proper nouns.
     model: mlx-community/parakeet-tdt-0.6b-v3
   faster_whisper:
     # tiny.en | base.en | small.en. Kept as a fallback when MLX STT can't load.

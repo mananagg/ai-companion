@@ -7,13 +7,14 @@ from .config import Config
 from .audio import Microphone, EchoCanceller
 from .personality import load_persona
 from .engines import (
-    FasterWhisperSTT, ParakeetMLXSTT,
+    FasterWhisperSTT, ParakeetMLXSTT, WhisperMLXSTT,
     MLXLLM, MacSayTTS, KokoroTTS, SimpleMemory,
 )
 from .memory import SQLiteMemory
 from .dialogue import StreamingPipelineEngine, TextPipelineEngine, FullDuplexEngine
 
-STT_REGISTRY = {"faster_whisper": FasterWhisperSTT, "parakeet_mlx": ParakeetMLXSTT}
+STT_REGISTRY = {"faster_whisper": FasterWhisperSTT, "parakeet_mlx": ParakeetMLXSTT,
+                "whisper_mlx": WhisperMLXSTT}
 LLM_REGISTRY = {"mlx": MLXLLM}
 TTS_REGISTRY = {"mac_say": MacSayTTS, "kokoro": KokoroTTS}
 MEMORY_REGISTRY = {"simple": SimpleMemory, "sqlite": SQLiteMemory}

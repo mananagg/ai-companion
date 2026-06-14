@@ -288,6 +288,7 @@ class StreamingPipelineEngine(DialogueEngine):
         self.mic.start()
         mode = "half-duplex" if self.half_duplex else "barge-in"
         print(f"\n[ listening ({mode}) — speak naturally, Ctrl+C to quit ]\n")
+        self._greet()
         try:
             while True:
                 self._one_turn()
@@ -295,6 +296,26 @@ class StreamingPipelineEngine(DialogueEngine):
             print("\n[ goodbye ]")
         finally:
             self.mic.stop()
+
+    def _greet(self):
+        """Speak a brief warm hello on launch (the app opens and Myra greets).
+        Generated for personality, with a safe fallback."""
+        try:
+            self.state.add_system(
+                "Greet them in ONE short, warm spoken sentence — like a friend "
+                "saying hi as you walk in. Use their name if you know it. No "
+                "questions list, no 'how can I help'.")
+            self.sink.emit({"type": "state", "value": "speaking"})
+            full = self._generate_and_speak(self.state.messages, threading.Event(),
+                                            label="myra> ", tools=None)
+            spoken = _strip_unspeakable(_strip_tool_calls(full)).strip()
+            if spoken:
+                self.state.add_assistant(full)
+                self.sink.emit({"type": "ai", "text": spoken})
+        except Exception as e:
+            print(f"[ greet skipped: {e} ]")
+        finally:
+            self.sink.emit({"type": "state", "value": "idle"})
 
     def _one_turn(self):
         self.sink.emit({"type": "state", "value": "listening"})

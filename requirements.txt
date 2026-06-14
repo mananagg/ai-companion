@@ -3,7 +3,8 @@ sounddevice          # mic capture + PCM playback
 numpy
 scipy                # signal resampling (Kokoro 24kHz → mic 16kHz for AEC reference)
 faster-whisper       # STT (CTranslate2). Used as fallback / accuracy mode.
-parakeet-mlx         # STT (MLX-native). 5-10× faster than CPU whisper on M4.
+parakeet-mlx         # STT (MLX-native). Fast/streaming option.
+mlx-whisper          # STT (whisper large-v3-turbo). Most accurate, Metal-accelerated.
 sentence-transformers # A2 embeddings for vector recall (all-MiniLM-L6-v2, dim 384)
 ddgs                 # A3 web search (DuckDuckGo, no API key)
 requests             # A3 fetch_page
