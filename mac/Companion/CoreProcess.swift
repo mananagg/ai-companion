@@ -1,18 +1,18 @@
 import Foundation
+import Combine
 
 /// Launches and supervises the Python core so the user never touches a
 /// terminal. Finds the project's venv python + run.py, runs `--ui`, and
-/// streams its logs. Voice stays primary; this just removes the manual step.
+/// logs to ~/.ai-companion/core.log. Voice stays primary; this just removes
+/// the manual launch step.
 @MainActor
 final class CoreProcess: ObservableObject {
     @Published var running = false
-    @Published var lastLog = ""
+    @Published var status = "starting core…"
 
     private var task: Process?
 
-    /// Project root: configurable via the COMPANION_ROOT env var, else the
-    /// default checkout path. (Packaging step later bundles the core inside
-    /// the app and drops this lookup.)
+    /// Project root: COMPANION_ROOT env var, else the default checkout path.
     private var projectRoot: URL {
         if let p = ProcessInfo.processInfo.environment["COMPANION_ROOT"] {
             return URL(fileURLWithPath: p)
@@ -27,7 +27,7 @@ final class CoreProcess: ObservableObject {
         let runPy = projectRoot.appendingPathComponent("run.py")
         guard FileManager.default.fileExists(atPath: python.path),
               FileManager.default.fileExists(atPath: runPy.path) else {
-            lastLog = "Core not found at \(projectRoot.path). Set COMPANION_ROOT."
+            status = "core not found at \(projectRoot.path) — set COMPANION_ROOT"
             return
         }
 
@@ -36,24 +36,31 @@ final class CoreProcess: ObservableObject {
         p.arguments = [runPy.path, "--ui"]
         p.currentDirectoryURL = projectRoot
 
-        let pipe = Pipe()
-        p.standardOutput = pipe
-        p.standardError = pipe
-        pipe.fileHandleForReading.readabilityHandler = { [weak self] h in
-            let data = h.availableData
-            guard !data.isEmpty, let s = String(data: data, encoding: .utf8) else { return }
-            Task { @MainActor in self?.lastLog = s.trimmingCharacters(in: .whitespacesAndNewlines) }
+        // Logs to a file (no self-capturing pipe handler → no concurrency
+        // warnings, and the log survives for debugging).
+        let logURL = URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent(".ai-companion/core.log")
+        FileManager.default.createFile(atPath: logURL.path, contents: nil)
+        if let handle = try? FileHandle(forWritingTo: logURL) {
+            p.standardOutput = handle
+            p.standardError = handle
         }
-        p.terminationHandler = { [weak self] _ in
-            Task { @MainActor in self?.running = false; self?.task = nil }
+
+        p.terminationHandler = { _ in
+            Task { @MainActor [weak self] in
+                self?.running = false
+                self?.task = nil
+                self?.status = "core stopped"
+            }
         }
 
         do {
             try p.run()
             task = p
             running = true
+            status = "core running"
         } catch {
-            lastLog = "Failed to launch core: \(error.localizedDescription)"
+            status = "failed to launch core: \(error.localizedDescription)"
         }
     }
 
