@@ -1,19 +1,19 @@
 import SwiftUI
 
-/// The OS1 ring from *Her* — a hand-drawn calligraphic loop. Drawn
-/// parametrically so it can breathe and react.
+/// The OS1 ring from *Her* — a calligraphic multi-loop line, drawn
+/// parametrically so it's seamless (no start/end tail) and can breathe + wave.
 ///
-/// `morph` blends the two reference designs:
-///   0.0 → the flat triple-loop (∞∞, "design 1", resting)
-///   1.0 → the pinched figure-eight that lifts in the middle ("design 2")
-/// `phase` animates the line (a travelling wobble = "alive"), and `amp`
-/// scales how much it reacts (louder when she's speaking/listening).
+/// Pure periodic functions over t∈[0,2π] guarantee the curve closes on itself
+/// with matching tangents → no visible seam. `loops` sets how many lobes
+/// (3 = the design-1 look). `morph` pinches the middle toward design-2.
+/// `phase` travels a wave along the line; `amp` scales how lively it is
+/// (louder when MYRA speaks).
 struct RingShape: Shape {
-    var morph: CGFloat        // 0…1 between the two designs
-    var phase: CGFloat        // animation phase (radians)
-    var amp: CGFloat          // reactivity 0…1
+    var morph: CGFloat        // 0 = flat loops, 1 = pinched figure-8 lift
+    var phase: CGFloat        // travelling-wave phase (radians)
+    var amp: CGFloat          // liveliness 0…1
+    var loops: Int = 3
 
-    // Let SwiftUI animate the parameters smoothly.
     var animatableData: AnimatablePair<CGFloat, AnimatablePair<CGFloat, CGFloat>> {
         get { .init(morph, .init(phase, amp)) }
         set { morph = newValue.first; phase = newValue.second.first; amp = newValue.second.second }
@@ -21,28 +21,27 @@ struct RingShape: Shape {
 
     func path(in rect: CGRect) -> Path {
         var p = Path()
-        let w = rect.width, h = rect.height
         let cx = rect.midX, cy = rect.midY
-        let R = min(w, h) * 0.34          // overall radius
-        let steps = 240
+        let W = rect.width * 0.42
+        let H = rect.height * 0.30
+        let steps = 360
+        let n = CGFloat(loops)
 
-        // A lemniscate-style double loop: x spans two lobes, y pinches in the
-        // middle and — as morph rises — the center lifts into the figure-8.
         for i in 0...steps {
             let t = CGFloat(i) / CGFloat(steps) * .pi * 2
-            let denom = 1 + pow(sin(t), 2)
-            // Two side lobes (∞). Width slightly wider than tall.
-            var x = R * 1.55 * cos(t) / denom
-            var y = R * sin(t) * cos(t) / denom * 2.0
 
-            // morph: lift the middle into a heart-ward pinch (design 2).
-            let lift = morph * R * 0.45 * pow(cos(t), 2) * (sin(t) >= 0 ? 1 : -1)
-            y -= lift
+            // Horizontal sweep (one pass) × n vertical oscillations = n loops.
+            var x = W * cos(t)
+            var y = H * sin(n * t)
 
-            // phase wobble — the "alive" shimmer, scaled by amp.
-            let wob = amp * R * 0.05 * sin(3 * t + phase)
-            x += wob * sin(t)
-            y += wob * cos(t)
+            // morph: lift/pinch the centre toward the figure-8 (integer freq
+            // keeps the curve closed → still seamless).
+            y -= morph * H * 0.5 * sin(t) * cos(n * t)
+
+            // Travelling wave — the "alive" shimmer / speaking ripple. Integer
+            // frequency (2) so endpoints still coincide.
+            let wave = amp * H * 0.22 * sin(2 * t - phase)
+            y += wave
 
             let pt = CGPoint(x: cx + x, y: cy + y)
             if i == 0 { p.move(to: pt) } else { p.addLine(to: pt) }

@@ -23,9 +23,10 @@ These `.swift` files are the sources. To build:
 - Xcode → New → Project → macOS → App
   - Product Name: **Companion**, Interface: **SwiftUI**, Language: **Swift**
 - Delete the auto-generated `ContentView.swift` / `<App>.swift`
-- Drag the **five** files in `Companion/` into the project (check *Copy if needed*):
+- Drag the **six** files in `Companion/` into the project (check *Copy if needed*):
   `CompanionApp.swift`, `MyraView.swift`, `RingShape.swift`,
-  `BridgeClient.swift`, `CoreProcess.swift`
+  `TranscriptView.swift`, `BridgeClient.swift`, `CoreProcess.swift`
+- **Click the ring** to show/hide the testing transcript.
 - **Turn OFF App Sandbox** — target → Signing & Capabilities → remove
   **App Sandbox** (✕). Required so the app can spawn the Python core and open
   the localhost socket. (Local dev tool, not App Store.)
