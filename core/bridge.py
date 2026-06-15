@@ -62,6 +62,19 @@ class WebSocketBridge(EventSink):
 
     # ---- lifecycle ----
     def start(self):
+        # Refuse to start if a core is already bound to the port — otherwise
+        # each app launch piles up another orphan core talking over the mic.
+        import socket
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            in_use = s.connect_ex((self.host, self.port)) == 0
+        finally:
+            s.close()
+        if in_use:
+            print(f"[ ui: a core is already running on {self.host}:{self.port} "
+                  "— exiting this duplicate ]")
+            import os
+            os._exit(0)
         self._thread = threading.Thread(target=self._run, name="ui-bridge",
                                          daemon=True)
         self._thread.start()

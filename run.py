@@ -32,6 +32,22 @@ def _venv_hint(missing: str):
         print("Install dependencies with:\n  pip install -r requirements.txt")
 
 
+def _parent_death_watchdog():
+    """Exit when our parent process (the Swift app) dies. Xcode SIGKILLs the
+    app on Stop, so the app's own cleanup never runs and the core was leaking.
+    This polls the parent PID and exits when it's reparented to launchd (1)."""
+    import threading, time
+
+    def watch():
+        ppid = os.getppid()
+        while True:
+            if os.getppid() != ppid:        # parent gone → we were orphaned
+                os._exit(0)
+            time.sleep(2)
+
+    threading.Thread(target=watch, daemon=True).start()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--text", action="store_true",
@@ -40,6 +56,9 @@ def main():
                     help="expose the WebSocket UI bridge for the Swift app")
     ap.add_argument("--config", default="config.yaml")
     args = ap.parse_args()
+
+    if args.ui:
+        _parent_death_watchdog()
 
     cfg = Config.load(args.config)
     if args.text:
