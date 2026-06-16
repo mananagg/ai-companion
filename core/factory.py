@@ -134,13 +134,14 @@ def build_dialogue(cfg: Config):
     agent = _build_agent(cfg)
 
     dialogue_cls = _pick(DIALOGUE_REGISTRY, engine_name, "dialogue")
-    # half_duplex behaviour auto-adapts unless the user explicitly sets it:
-    #   AEC available     → barge-in (spoken interrupt works on cleaned signal)
-    #   AEC unavailable   → half-duplex (mic muted during TTS; lose interrupt,
-    #                       but no feedback hell on laptop speakers)
-    # Explicit config value always wins.
+    # half_duplex = mute the mic while MYRA speaks. DEFAULT TRUE: it's the
+    # robust turn-taking behaviour — on speakers, even with AEC, residual echo
+    # was keeping the mic's VAD triggered so the next listen never ended and
+    # she "stopped responding." Muting during TTS removes that entirely. The
+    # cost is no spoken barge-in; set audio.half_duplex_during_tts: false
+    # (best with headphones) to get interrupt back.
     half_duplex_cfg = cfg.get("audio", "half_duplex_during_tts", default=None)
-    half_duplex = (aec is None) if half_duplex_cfg is None else half_duplex_cfg
+    half_duplex = True if half_duplex_cfg is None else half_duplex_cfg
 
     from .bridge import build_sink
     sink = build_sink(cfg)

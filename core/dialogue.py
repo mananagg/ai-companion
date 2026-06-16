@@ -426,13 +426,18 @@ class StreamingPipelineEngine(DialogueEngine):
                 endpoint_check=lambda: not _looks_incomplete(self.stt.partial_text()),
                 abort_check=self._poll_typed_input,
             )
-            return self.stt.end_stream()
+            text = self.stt.end_stream()
+            print(f"[ heard ({len(text)} chars): {text[:60]!r} ]", flush=True)
+            return text
         # Non-streaming fallback: collect then transcribe (no partial mid-stream,
         # so no semantic endpointing — just the fixed silence window).
         audio = self.mic.listen_utterance(abort_check=self._poll_typed_input)
         if self._pending_say is not None:
             return ""
-        return self.stt.transcribe(audio, self.sr)
+        secs = len(audio) / float(self.sr) if len(audio) else 0
+        text = self.stt.transcribe(audio, self.sr)
+        print(f"[ heard {secs:.1f}s → ({len(text)} chars): {text[:60]!r} ]", flush=True)
+        return text
 
     def _poll_typed_input(self) -> bool:
         """True if a UI 'say' command is waiting — aborts the mic wait so a
