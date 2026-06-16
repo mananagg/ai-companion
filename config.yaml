@@ -125,6 +125,10 @@ agent:
     open_app:        {enabled: true}
     open_path:       {enabled: true}
     run_shell:       {enabled: false}    # set true to allow gated shell access
+    see_screen:      {enabled: false}    # A4 screen awareness; pulls a ~2GB vision model. Confirm-gated.
+  vision:
+    model: mlx-community/Qwen2-VL-2B-Instruct-4bit   # local VLM for see_screen
+    max_tokens: 160
   # External MCP servers (the ecosystem). Each server's tools register into
   # the SAME gated registry: default_risk confirm (spoken yes) unless a tool
   # is explicitly relaxed. String args are path-scanned against deny zones.

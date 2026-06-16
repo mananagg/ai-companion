@@ -188,6 +188,45 @@ def make_open_path_tool(resolve) -> Tool:
     )
 
 
+# ----------------------------- Screen awareness (A4) -----------------------------
+def make_see_screen_tool(vision) -> Tool:
+    import os
+    import tempfile
+
+    def see_screen(question: str = "What's on the screen right now?") -> str:
+        fd, path = tempfile.mkstemp(suffix=".jpg", prefix="myra-screen-")
+        os.close(fd)
+        try:
+            # -x: silent (no shutter sound). Requires Screen Recording
+            # permission (TCC) — macOS prompts the host app once.
+            r = subprocess.run(["screencapture", "-x", "-t", "jpg", path],
+                               capture_output=True, text=True, timeout=10)
+            if r.returncode != 0 or not os.path.exists(path) or os.path.getsize(path) == 0:
+                return ("error: couldn't capture the screen — grant Screen "
+                        "Recording permission to the app in System Settings.")
+            answer = vision.describe(path, question)
+        except Exception as e:
+            return f"error: screen capture failed: {e}"
+        finally:
+            try: os.unlink(path)
+            except Exception: pass
+        return (DATA_FRAME_HEADER + answer +
+                "\n(Describe this to them naturally. Never read out passwords, "
+                "codes, or private details you happen to see.)")
+
+    return Tool(
+        # CONFIRM: looking at the screen is privacy-sensitive — MYRA asks first.
+        spec=ToolSpec("see_screen", base_risk=Risk.CONFIRM),
+        description="Look at what's currently on the user's screen and answer "
+                    "a question about it. Use when they ask what they're "
+                    "looking at or for help with something on screen.",
+        parameters={"type": "object", "properties": {
+            "question": {"type": "string",
+                         "description": "what to look for / answer about the screen"}}},
+        fn=see_screen,
+    )
+
+
 # ----------------------------- Shell -----------------------------
 def make_shell_tool(policy) -> Tool:
     def run_shell(command: str) -> str:
@@ -225,6 +264,15 @@ def register_macos_tools(reg, cfg, resolve, policy):
     t = cfg.section("agent", "tools")
     added = []
 
+    # Lazy vision model — only built if see_screen is enabled (it's ~2GB).
+    vision = None
+    if (t.get("see_screen", {}) or {}).get("enabled", False):
+        from .vision import VisionModel
+        vis_cfg = cfg.section("agent", "vision")
+        vision = VisionModel(
+            repo=vis_cfg.get("model", "mlx-community/Qwen2-VL-2B-Instruct-4bit"),
+            max_tokens=int(vis_cfg.get("max_tokens", 160)))
+
     def on(key, default=True):
         return (t.get(key, {}) or {}).get("enabled", default)
 
@@ -237,10 +285,13 @@ def register_macos_tools(reg, cfg, resolve, policy):
         "open_app": lambda: make_open_app_tool(),
         "open_path": lambda: make_open_path_tool(resolve),
         "run_shell": lambda: make_shell_tool(policy),
+        "see_screen": lambda: make_see_screen_tool(vision),
     }
+    # shell + see_screen are opt-IN (default off): shell for safety, screen
+    # because it pulls a ~2GB vision model.
+    opt_in = {"run_shell", "see_screen"}
     for key, build in builders.items():
-        # shell is opt-IN (default off); the rest default on.
-        if on(key, default=(key != "run_shell")):
+        if on(key, default=(key not in opt_in)):
             tool = build()
             reg.register(tool)
             added.append(tool.spec.name)
