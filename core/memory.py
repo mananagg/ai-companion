@@ -320,6 +320,37 @@ class SQLiteMemory(Memory):
             for kind, subject, value in _extract_facts(content):
                 self.remember_fact(subject, value, kind=kind, source_turn_id=turn_id)
 
+    # ---- Affect (A4.5) ----
+    _AFFECT_DIMS = ("valence", "energy", "intimacy", "warmth",
+                    "curiosity", "playfulness")
+
+    def get_affect(self) -> Optional[Dict[str, float]]:
+        """Latest affect snapshot as {dim: value, 'ts': ts}, or None if none
+        recorded yet (caller then uses baselines)."""
+        cols = ", ".join(self._AFFECT_DIMS)
+        with self._lock:
+            row = self._db.execute(
+                f"SELECT ts, {cols} FROM affect ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        if not row:
+            return None
+        d = {"ts": row[0]}
+        for i, dim in enumerate(self._AFFECT_DIMS):
+            d[dim] = row[i + 1]
+        return d
+
+    def save_affect(self, state: Dict[str, float]) -> None:
+        """Append a new affect snapshot (append-only history)."""
+        ts = time.time()
+        cols = ", ".join(self._AFFECT_DIMS)
+        ph = ", ".join("?" * len(self._AFFECT_DIMS))
+        vals = [float(state.get(d, 0.5)) for d in self._AFFECT_DIMS]
+        with self._lock:
+            self._db.execute(
+                f"INSERT INTO affect (ts, {cols}) VALUES (?, {ph})",
+                [ts] + vals)
+            self._db.commit()
+
     # ---- Facts (substep 3) ----
     def remember_fact(self, subject: str, content: str, kind: str = "general",
                       confidence: float = 1.0, source_turn_id: Optional[int] = None):

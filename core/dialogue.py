@@ -182,6 +182,11 @@ class ConversationState:
         self.persona = persona
         self.max_messages = max_messages
         self.messages: List[dict] = [{"role": "system", "content": persona}]
+        # A4.5: emotional state — decays toward a warm baseline, nudges per
+        # turn, shapes tone + voice.
+        from .affect import AffectEngine
+        self.affect = AffectEngine(memory)
+        self.affect_now = self.affect.current()
         # Cross-session continuity: seed with the tail of prior conversations
         # so a restart doesn't feel like amnesia.
         for t in memory.recent_turns(seed_recent_n):
@@ -190,6 +195,8 @@ class ConversationState:
     def begin_turn(self, user_text: str) -> List[dict]:
         """Append this turn's context + user message; return the full list."""
         self.memory.append("user", user_text)
+        # Nudge mood from this turn, then build context with the new mood.
+        self.affect_now = self.affect.update(user_text)
         context = self._context_block(user_text)
         if context:
             self.messages.append({"role": "system", "content": context})
@@ -223,6 +230,8 @@ class ConversationState:
 
     def _context_block(self, user_text: str) -> str:
         parts = []
+        # Current mood first — colours the whole reply.
+        parts.append(self.affect.describe(self.affect_now))
         facts = (self.memory.facts_about("")
                  if hasattr(self.memory, "facts_about") else [])
         if facts:
@@ -537,6 +546,13 @@ class StreamingPipelineEngine(DialogueEngine):
         sentence_q: "queue.Queue" = queue.Queue(maxsize=10)
         audio_q: "queue.Queue" = queue.Queue(maxsize=2)
         state = {"interrupted": False}
+        # A4.5: mood → speaking pace for this turn.
+        tts_speed = None
+        try:
+            from .affect import AffectEngine
+            tts_speed = AffectEngine.tts_params(self.state.affect_now).get("speed")
+        except Exception:
+            pass
 
         def synth_worker():
             try:
@@ -549,7 +565,7 @@ class StreamingPipelineEngine(DialogueEngine):
                     spoken = _strip_unspeakable(s)
                     if not spoken:
                         continue
-                    artifact = self.tts.synth(spoken)
+                    artifact = self.tts.synth(spoken, speed=tts_speed)
                     if artifact is not None and not state["interrupted"]:
                         audio_q.put(artifact)
             finally:

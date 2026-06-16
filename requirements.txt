@@ -17,4 +17,7 @@ speexdsp             # A1.5 acoustic echo cancellation (requires `brew install s
 
 # --- optional upgrades (uncomment as you swap engines) ---
 # webrtcvad-wheels   # alternative VAD; silero-vad is the better upgrade (via torch)
-# chatterbox-tts     # expressive 'Her'-grade TTS w/ emotion control (later)
+# chatterbox-tts     # expressive emotion TTS — BUT RTF ~2.4-3 on M4 MPS (too
+#                    # slow for live); revisit on better HW or an optimized
+#                    # build. Pins numpy<2 (conflicts w/ kokoro/parakeet) —
+#                    # would need an isolated venv/subprocess.

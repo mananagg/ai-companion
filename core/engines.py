@@ -437,9 +437,9 @@ class MacSayTTS(TTSEngine):
     # `say` has no separate synth step (the subprocess fork *is* the synth),
     # so synth just normalises text and play_audio does the real work. Means
     # mac_say can't actually pipeline — that's fine, it's the fallback.
-    def synth(self, text: str):
+    def synth(self, text: str, speed: float = None):
         text = text.strip()
-        return text or None
+        return text or None  # `say` has no per-call speed hook; affect is a no-op
 
     def play_audio(self, audio, barge_in: threading.Event) -> None:
         text = audio
@@ -527,11 +527,10 @@ class KokoroTTS(TTSEngine):
         except Exception:
             pass  # warm-up is best-effort; never block startup on it
 
-    def synth(self, text: str):
+    def synth(self, text: str, speed: float = None):
         """Run the model. Returns (samples, sample_rate) or None for empty /
-        unspeakable input. Called from a worker thread by the pipelined
-        dialogue, so the next sentence's audio is ready by the time the
-        current one finishes."""
+        unspeakable input. `speed` overrides the config pace (A4.5 affect maps
+        mood→pace). Called from a worker thread by the pipelined dialogue."""
         text = (text or "").strip()
         if not text:
             return None
@@ -544,8 +543,9 @@ class KokoroTTS(TTSEngine):
             return None
         try:
             samples, sr = self.kokoro.create(
-                text, voice=self.voice, speed=self.speed, lang=self.lang
-            )
+                text, voice=self.voice,
+                speed=speed if speed is not None else self.speed,
+                lang=self.lang)
         except Exception as e:
             print(f"[ tts: synth failed on {text[:40]!r}: {e} ]")
             return None
