@@ -24,6 +24,9 @@ final class BridgeClient: ObservableObject {
     @Published var tools: [ToolEvent] = []
     @Published var pendingConfirm: String?
     @Published var connected = false
+    /// Live speech amplitude (0…1) streamed from the core while MYRA talks —
+    /// drives the ring. Decays to 0 when she's quiet (no canned loop).
+    @Published var level: CGFloat = 0
 
     private var task: URLSessionWebSocketTask?
     private let url: URL
@@ -102,6 +105,13 @@ final class BridgeClient: ObservableObject {
             tools.insert(.init(name: name, args: args), at: 0)
         case "confirm":
             pendingConfirm = obj["prompt"] as? String
+        case "level":
+            if let v = obj["value"] as? Double {
+                // Smooth toward the new amplitude so the ring flows.
+                level = level * 0.4 + CGFloat(v) * 0.6
+            }
+        case "notice":
+            if let t = obj["text"] as? String { transcript.append(.init(who: "sys", text: t)) }
         default:
             break
         }

@@ -1,47 +1,30 @@
 import SwiftUI
 
-/// MYRA — the OS1 ring, orange hue, transparent. Three loops, seamless,
-/// reactive: calm breathing when idle, a livelier travelling wave when she
-/// listens/thinks/speaks. Click to toggle the transcript (testing).
+/// MYRA — the OS1 ring, orange hue, transparent. Three loops, seamless.
+/// The animation is driven by MYRA's LIVE speech amplitude (streamed from the
+/// core), not a canned loop: the line flows while she talks and settles to a
+/// calm resting ring when she's quiet. Click to toggle the testing transcript.
 struct MyraView: View {
     @ObservedObject var bridge: BridgeClient
     var onTap: () -> Void = {}
 
-    @State private var phase: CGFloat = 0
-    @State private var breathe = false
+    @State private var phase: CGFloat = 0          // travels only while speaking
+    @State private var smoothLevel: CGFloat = 0    // eased amplitude
+    @State private var idleBreath: CGFloat = 0     // tiny life when silent
 
     private let orange = Color(red: 0.85, green: 0.33, blue: 0.16)
+    // 60fps display tick to integrate phase from live amplitude.
+    private let tick = Timer.publish(every: 1.0 / 60.0, on: .main, in: .common).autoconnect()
 
-    private var amp: CGFloat {
-        switch bridge.state {
-        case .idle:      return 0.18
-        case .listening: return 0.6
-        case .thinking:  return 0.45
-        case .speaking:  return 1.0
-        }
-    }
-    private var morph: CGFloat {
-        switch bridge.state {
-        case .idle:      return 0.0
-        case .listening: return 0.25
-        case .thinking:  return 0.4
-        case .speaking:  return 0.55
-        }
-    }
-    // Wave travels fast while speaking, slow at rest.
-    private var waveDuration: Double {
-        switch bridge.state {
-        case .speaking:  return 1.4
-        case .listening: return 2.4
-        case .thinking:  return 2.0
-        case .idle:      return 6.0
-        }
-    }
+    // Resting wave amplitude: near-flat when silent, grows with the voice.
+    private var amp: CGFloat { 0.06 * idleBreath + smoothLevel * 1.1 }
+    // Lean toward the figure-8 only as she gets louder — subtle, not a preset.
+    private var morph: CGFloat { min(0.5, smoothLevel * 0.7) }
 
     var body: some View {
         ZStack {
             RingShape(morph: morph, phase: phase, amp: amp)
-                .stroke(orange.opacity(0.30),
+                .stroke(orange.opacity(0.28),
                         style: StrokeStyle(lineWidth: 6, lineCap: .round, lineJoin: .round))
                 .blur(radius: 9)
             RingShape(morph: morph, phase: phase, amp: amp)
@@ -52,20 +35,25 @@ struct MyraView: View {
                 )
         }
         .frame(width: 190, height: 120)
-        .scaleEffect(breathe ? 1.03 : 0.97)
-        .animation(.easeInOut(duration: bridge.state == .idle ? 3.4 : 1.0)
-                    .repeatForever(autoreverses: true), value: breathe)
-        .onAppear { breathe = true; startWave() }
-        .onChange(of: bridge.state) { _, _ in startWave() }
+        .onReceive(tick) { _ in step() }
         .contentShape(Rectangle())
         .onTapGesture { onTap() }
         .help("MYRA — \(bridge.state.rawValue) (click for transcript)")
     }
 
-    private func startWave() {
-        phase = 0
-        withAnimation(.linear(duration: waveDuration).repeatForever(autoreverses: false)) {
-            phase = .pi * 2
-        }
+    private func step() {
+        // Ease the smoothed level toward the live amplitude (rise fast, fall soft).
+        let target = bridge.level
+        let k: CGFloat = target > smoothLevel ? 0.35 : 0.08
+        smoothLevel += (target - smoothLevel) * k
+
+        // Phase advances in proportion to how much sound there is → the wave
+        // travels (flows) only while she's actually speaking. Idle = still.
+        phase += 0.04 + smoothLevel * 0.55
+        if phase > .pi * 2 { phase -= .pi * 2 }
+
+        // A whisper of breathing when fully silent so she still feels alive.
+        idleBreath = smoothLevel < 0.02
+            ? min(1, idleBreath + 0.02) : max(0, idleBreath - 0.05)
     }
 }

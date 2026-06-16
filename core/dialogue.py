@@ -306,8 +306,19 @@ class StreamingPipelineEngine(DialogueEngine):
                 "saying hi as you walk in. Use their name if you know it. No "
                 "questions list, no 'how can I help'.")
             self.sink.emit({"type": "state", "value": "speaking"})
-            full = self._generate_and_speak(self.state.messages, threading.Event(),
-                                            label="myra> ", tools=None)
+            # Gate the mic during the greeting exactly like a normal turn, so
+            # MYRA's own voice/echo doesn't poison the first real listen.
+            if self.half_duplex:
+                self.mic.suppress()
+            else:
+                self.mic.tts_started()
+            try:
+                full = self._generate_and_speak(self.state.messages,
+                                                threading.Event(),
+                                                label="myra> ", tools=None)
+            finally:
+                self.mic.tts_stopped()
+                self.mic.resume()
             spoken = _strip_unspeakable(_strip_tool_calls(full)).strip()
             if spoken:
                 self.state.add_assistant(full)
@@ -327,6 +338,10 @@ class StreamingPipelineEngine(DialogueEngine):
             text = self._pending_say.strip()
             self._pending_say = None
         if not text:
+            # Surface misses so the testing transcript shows whether MYRA is
+            # mis-hearing / hearing echo vs genuinely idle.
+            self.sink.emit({"type": "notice", "text": "(didn't catch that)"})
+            self.sink.emit({"type": "state", "value": "idle"})
             return
         print(f"you> {text}")
         self.sink.emit({"type": "user", "text": text})
@@ -547,9 +562,12 @@ class StreamingPipelineEngine(DialogueEngine):
                     return
                 if state["interrupted"]:
                     continue
+                self._emit_levels(item, barge, state)  # live audio → ring
                 self.tts.play_audio(item, barge)
                 if not self.half_duplex and self._barged(barge, speak_start):
                     state["interrupted"] = True
+            # ensure the ring settles when the turn ends
+            self.sink.emit({"type": "level", "value": 0.0})
 
         sw = threading.Thread(target=synth_worker, daemon=True)
         pw = threading.Thread(target=play_worker, daemon=True)
@@ -615,6 +633,38 @@ class StreamingPipelineEngine(DialogueEngine):
                 pw.join(timeout=5.0)
             print()
         return full
+
+    def _emit_levels(self, item, barge, state, fps: int = 30):
+        """Stream MYRA's live speech amplitude to the UI so the ring flows
+        with her actual voice (not a canned loop). Computes an RMS envelope
+        of the sentence and emits it, timed to playback, on a worker thread.
+        Only meaningful for ndarray audio (Kokoro); a no-op for `say` text."""
+        import numpy as np
+        try:
+            samples, sr = item
+            if not isinstance(samples, np.ndarray) or len(samples) == 0:
+                return
+        except Exception:
+            return
+        win = max(1, sr // fps)
+        rms = np.sqrt(np.array([
+            np.mean(np.square(samples[i:i + win]))
+            for i in range(0, len(samples), win)
+        ], dtype=np.float32) + 1e-9)
+        peak = float(rms.max()) or 1.0
+        env = np.clip(rms / peak * 1.25, 0.0, 1.0)
+
+        def emit():
+            t0 = time.time()
+            for i, v in enumerate(env):
+                if barge.is_set() or state.get("interrupted"):
+                    break
+                self.sink.emit({"type": "level", "value": round(float(v), 3)})
+                target = (i + 1) / fps
+                dt = target - (time.time() - t0)
+                if dt > 0:
+                    time.sleep(dt)
+        threading.Thread(target=emit, daemon=True).start()
 
     @staticmethod
     def _barged(barge: threading.Event, speak_start: float) -> bool:

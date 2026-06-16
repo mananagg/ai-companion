@@ -154,6 +154,10 @@ class Microphone:
         # sentences still endpoint fast at silence_ms_to_end.
         self.continuation_silence_ms = a.get("continuation_silence_ms", 1800)
         self.min_speech_ms = a.get("min_speech_ms", 250)
+        # Hard cap on a single utterance — if continuous noise/echo keeps the
+        # VAD triggered, end the turn anyway instead of hanging forever (the
+        # "doesn't respond after the first turn" symptom on open speakers).
+        self.max_utterance_ms = a.get("max_utterance_ms", 20000)
         # Debounce barge-in: require this many ms of sustained loud frames
         # before we declare the user is talking over the AI. Stops a single
         # noisy frame (click, breath, residual echo burst) from killing the reply.
@@ -313,6 +317,10 @@ class Microphone:
                 if on_frame is not None:
                     try: on_frame(frame)
                     except Exception: pass
+                # Hard cap: continuous noise/echo can keep `speaking` True
+                # forever; bail with what we have so the loop never hangs.
+                if len(collected) * self.frame_ms >= self.max_utterance_ms:
+                    return np.concatenate(collected)
                 if speaking:
                     # user resumed — reset patience back to normal
                     trailing_silence = 0

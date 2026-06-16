@@ -22,11 +22,14 @@ struct TranscriptView: View {
                     LazyVStack(alignment: .leading, spacing: 8) {
                         ForEach(bridge.transcript) { line in
                             HStack(alignment: .top, spacing: 6) {
-                                Text(line.who == "ai" ? "myra" : "you")
+                                Text(line.who == "ai" ? "myra" : line.who == "sys" ? "·" : "you")
                                     .font(.system(.caption2, design: .monospaced))
                                     .foregroundStyle(line.who == "ai" ? Color.orange : .secondary)
                                     .frame(width: 34, alignment: .leading)
-                                Text(line.text).font(.callout).textSelection(.enabled)
+                                Text(line.text).font(.callout)
+                                    .foregroundStyle(line.who == "sys" ? .secondary : .primary)
+                                    .italic(line.who == "sys")
+                                    .textSelection(.enabled)
                             }
                             .id(line.id)
                         }
