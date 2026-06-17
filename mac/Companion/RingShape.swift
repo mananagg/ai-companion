@@ -22,8 +22,9 @@ struct RingShape: Shape {
     func path(in rect: CGRect) -> Path {
         var p = Path()
         let cx = rect.midX, cy = rect.midY
-        let W = rect.width * 0.42
-        let H = rect.height * 0.30
+        // Extra inset so the soft glow fades INSIDE the frame (no boxy halo).
+        let W = rect.width * 0.36
+        let H = rect.height * 0.26
         let steps = 360
         let n = CGFloat(loops)
 

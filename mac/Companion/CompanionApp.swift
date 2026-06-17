@@ -26,7 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             rootView: MyraView(bridge: bridge, onTap: { [weak self] in
                 self?.toggleTranscript()
             }))
-        let size = NSSize(width: 210, height: 140)
+        let size = NSSize(width: 230, height: 150)
 
         let panel = NSPanel(
             contentRect: NSRect(origin: .zero, size: size),

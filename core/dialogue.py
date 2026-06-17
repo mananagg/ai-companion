@@ -338,6 +338,7 @@ class StreamingPipelineEngine(DialogueEngine):
             self.sink.emit({"type": "state", "value": "idle"})
 
     def _one_turn(self):
+        print("[ turn: listening… ]", flush=True)
         self.sink.emit({"type": "state", "value": "listening"})
         # A typed turn from the UI preempts the mic (keyboard fallback). The
         # mic wait aborts when one is pending; we then pop it here.

@@ -21,11 +21,12 @@ struct MyraView: View {
 
     var body: some View {
         ZStack {
-            // Soft outer glow.
+            // Soft outer glow — inset proportions keep it from touching the
+            // frame edge, so there's no rectangular halo / box.
             RingShape(morph: 0, phase: 0, amp: 0)
-                .stroke(tint.opacity(0.35),
-                        style: StrokeStyle(lineWidth: 7, lineCap: .round, lineJoin: .round))
-                .blur(radius: 12)
+                .stroke(tint.opacity(0.30),
+                        style: StrokeStyle(lineWidth: 6, lineCap: .round, lineJoin: .round))
+                .blur(radius: 8)
             // Crisp gradient line.
             RingShape(morph: 0, phase: 0, amp: 0)
                 .stroke(
@@ -35,8 +36,9 @@ struct MyraView: View {
                     style: StrokeStyle(lineWidth: 2.6, lineCap: .round, lineJoin: .round)
                 )
         }
-        .frame(width: 196, height: 122)
-        .animation(.easeInOut(duration: 0.4), value: bridge.state)  // gentle tint fade only
+        .frame(width: 230, height: 150)              // generous transparent margin
+        .background(Color.clear)
+        .animation(.easeInOut(duration: 0.4), value: bridge.state)
         .contentShape(Rectangle())
         .onTapGesture { onTap() }
         .help("MYRA — \(bridge.state.rawValue) (click for transcript)")
