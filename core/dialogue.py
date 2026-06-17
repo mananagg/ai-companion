@@ -24,12 +24,12 @@ from typing import List, Tuple
 
 from .interfaces import DialogueEngine, STTEngine, LLMEngine, TTSEngine, Memory
 
-# Chunk boundary regex. We flush on commas / colons / semicolons too so a
-# leading disfluency ("Mhm, …" / "Hmm — …") goes straight to TTS instead of
-# waiting for the full sentence end. That short first chunk is the latency-
-# hiding device: the user hears the AI start speaking *immediately*, while
-# the rest of the response is still being generated. Newlines also flush.
-_SENTENCE_END = re.compile(r"(.+?[\.\!\?\,\;\:\n\-—]+)", re.DOTALL)
+# Chunk boundary regex. Split on sentence enders (. ! ?) only when followed
+# by whitespace/end — so "U.S." and "3.5" stay whole — and on , ; : before a
+# space for the latency-hiding early flush. NOT on hyphens ("up-to-date" must
+# stay one word). Newlines always flush.
+_SENTENCE_END = re.compile(
+    r"(.+?(?:[.!?]+(?=\s|$)|[,;:](?=\s)|\n))", re.DOTALL)
 
 # Stage directions (*sigh*, *no response*) and markdown emphasis (_word_, `code`)
 # leaked into the LLM's spoken output read terribly: Kokoro literally says

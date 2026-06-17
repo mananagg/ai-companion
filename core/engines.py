@@ -534,6 +534,10 @@ class KokoroTTS(TTSEngine):
         text = (text or "").strip()
         if not text:
             return None
+        # Collapse dotted initialisms so Kokoro doesn't pause-spell them:
+        # "U.S." → "US", "U.S.A." → "USA". (Kokoro reads "US" smoothly.)
+        text = re.sub(r"\b(?:[A-Za-z]\.){2,}",
+                      lambda m: m.group(0).replace(".", ""), text)
         for pat, say in self._pron_subs:
             text = pat.sub(say, text)
         # Kokoro crashes ("need at least one array to concatenate") on chunks
