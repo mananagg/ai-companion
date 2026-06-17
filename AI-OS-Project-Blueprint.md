@@ -205,6 +205,28 @@ Each phase ships something usable. Don't start a phase before the previous one f
 - OpenClaw (MIT, cleanly decoupled channels/models) is a candidate reference/component for our agent layer so we don't reinvent the agentic loop.
 
 ### 8.0 Design principles (apply to every stage)
+- **MYRA is the orchestrator — one soul, many hands.** The user talks to a
+  *single being*: one voice, one memory, one personality (this is HER, the
+  core). Underneath, MYRA silently delegates to best-of-breed *specialist*
+  models the user never sees. Not one monolith (jack of all trades, master of
+  none), not a swarm of disconnected agents (no unified presence) — a
+  **conductor**. The soul (Thinker) stays singular + local; faculties
+  (Talker/Eyes/Hands/Memory) are swappable specialists she commands. This is
+  how an OS works (kernel orchestrates subsystems) and how Samantha worked.
+- **Best-of-breed faculties (decisions, June 2026):**
+  - *Brain / soul (Thinker):* local reasoning LLM (Qwen2.5-7B now). Consistent,
+    local — this is HER.
+  - *Voice (Talker) — the frontier + current weak point:* Kokoro placeholder →
+    **full-duplex S2S: Moshi (Kyutai, ~160-200ms, models interruption/emotion)
+    or NVIDIA PersonaPlex (dynamic personas — built for a HER).**
+  - *STT:* Whisper-large-v3-turbo (folds into S2S later).
+  - *Eyes (vision/pointing):* **Molmo2 (AllenAI)** — SOTA open pointing, beats
+    even proprietary on video-pointing; runs LOCAL. Powers A7 (Show Me).
+  - *Hands:* MCP + the gated tool/security framework.
+  - *Memory:* local SQLite + vectors + affect.
+- **Local-first hybrid, refined:** local for conversation/voice/memory (fast,
+  private, always-on). Cloud only where NO local specialist can deliver — and
+  vision grounding is NOT in the voice loop, so it never slows full-duplex.
 - **Voice-first, always.** Design each feature for "done by talking" first; add visual/keyboard affordances second.
 - **Full-duplex, not turn-based.** The target is concurrent listen/think/speak — the AI processes while you're still talking, handles interruptions (barge-in) and backchannels ("mhm," "right"), and never forces the rigid *you-speak → it-waits → it-replies* pattern. Lowering pipeline latency is NOT the goal; **human-like concurrency** is. Reference frontier: full-duplex speech-to-speech models (Moshi/Kyutai; NVIDIA PersonaPlex, whose personas are dynamic, not hardcoded). The **dialogue layer is a swappable module**: ship a tight streaming pipeline first (runs on a 16GB M4), drop in a true full-duplex S2S backend as hardware allows.
   - *Architecture fork:* pure speech-to-speech (Moshi-style dual audio streams) feels most human but is hard to wire to tools; a **Thinker/Talker split** keeps the LLM in text/hidden-state space (preserving tool-calling, memory, retrieval) while a Talker streams audio. For an AI that must *act*, lean Thinker/Talker.
@@ -270,6 +292,23 @@ Each phase ships something usable. Don't start a phase before the previous one f
 - **Requirements:** minimal *Her*-style UI (warm, quiet, presence over chrome); keyboard/trackpad as optional peripheral, not the default path; distributable, signed, notarized build.
 - **Tools:** **Swift / SwiftUI** app shell · Xcode · code signing + notarization · DMG packaging.
 - **Exit criteria:** a friend can download, install, grant permissions, and talk to it without you in the room.
+
+### 8.6b Stage A7 — "Show Me" (cursor + on-screen teaching) **[ADDED — add-on]**
+- **Goal:** MYRA points, draws, and teaches *on your screen* — the Clicky
+  capability, but as one feature of a much bigger OS. Ask "I don't get this,"
+  and she circles the thing on a math video and explains it; open unfamiliar
+  software and she moves a pointer to show you where to click, narrating.
+- **How (Clicky is open-source — github.com/farzaa/clicky — technique known):**
+  - **Transparent click-through overlay** window(s), one per screen, floating
+    above everything, where MYRA draws a pointer + arrows/circles/ink. (Swift
+    side, in the Mac adapter.)
+  - **Grounding:** screenshot → **Molmo2** returns *coordinates* of what to
+    point at (local; SOTA at pointing incl. video). → bridge → overlay.
+  - **Guide loop:** MYRA plans steps; for each, point + speak. Annotation +
+    voice synced for the teaching use case.
+- **Builds on A4** (`see_screen`) and the orchestrator model (Molmo2 = Eyes).
+- **Exit criteria:** "explain this on screen" / "show me how" works with an
+  accurate pointer and synced narration.
 
 ### 8.7 Security model for the APP — **ABSOLUTE** (non-negotiable)
 This app can see your screen and control your machine, so security is not optional. These hold regardless of feature pressure:
