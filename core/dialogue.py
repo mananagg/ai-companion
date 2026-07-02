@@ -114,6 +114,23 @@ _SEARCH_NUDGE = (
     "answer from memory."
 )
 
+# Mid-task stalls: the model pauses a tool chain to ask permission or
+# announce waiting ("Could you hold on?" / "Would you like me to fetch it?")
+# — turning a one-turn task into three round-trips. Mechanically nudged to
+# just finish.
+_MID_TASK_STALL = re.compile(
+    r"\b(?:would you like me to|do you want me to|should i|want me to)\s+"
+    r"(?:fetch|get|check|look|search|find|pull|grab)"
+    r"|\b(?:hold on|bear with me|one (?:sec|second|moment)|"
+    r"give me a (?:sec|second|moment|minute))\b",
+    re.IGNORECASE)
+
+_CONTINUE_NUDGE = (
+    "You are MID-TASK. Do not ask permission and do not announce waiting — "
+    "the user already asked for this. Complete the task NOW: emit the tool "
+    "call(s) you still need, then give only the final answer."
+)
+
 
 def _strip_tool_calls(text: str) -> str:
     """Remove tool-call machinery from a reply — it's protocol, not speech,
@@ -343,14 +360,23 @@ class StreamingPipelineEngine(DialogueEngine):
         """Speak a brief warm hello on launch (the app opens and Myra greets).
         Generated for personality, with a safe fallback."""
         try:
+            # Ground the greeting in FACTS — without this she invented a
+            # different name every session ("Hey, Jake!").
+            facts = (self.memory.facts_about("")
+                     if hasattr(self.memory, "facts_about") else [])
+            user_name = next((f["content"] for f in facts
+                              if f["subject"] == "user.name"), None)
+            name_line = (f"Their name is {user_name} — use it. "
+                         if user_name else
+                         "You do NOT know their name yet — greet warmly "
+                         "WITHOUT inventing one. ")
             self.state.add_system(
                 "Open a BRAND-NEW conversation in one or two short spoken "
-                "sentences: a warm hello using their name (or a nickname that "
-                "fits your relationship), then ask what's on their mind. If "
-                "the background shows the last thread felt unfinished, you "
-                "may add ONE short clause offering to pick it back up — "
-                "otherwise don't mention it. Never dive back into old topics "
-                "as if no time passed.")
+                "sentences. " + name_line +
+                "Then ask what's on their mind. If the background shows the "
+                "last thread felt unfinished, you may add ONE short clause "
+                "offering to pick it back up — otherwise don't mention it. "
+                "Never dive back into old topics as if no time passed.")
             self.sink.emit({"type": "state", "value": "speaking"})
             # Gate the mic during the greeting exactly like a normal turn, so
             # MYRA's own voice/echo doesn't poison the first real listen.
@@ -359,9 +385,12 @@ class StreamingPipelineEngine(DialogueEngine):
             else:
                 self.mic.tts_started()
             try:
-                full = self._generate_and_speak(self.state.messages,
-                                                threading.Event(),
-                                                label="myra> ", tools=None)
+                # SAME tool schemas as every other turn — rendering the greet
+                # without tools changed the prompt PREFIX and thrashed the KV
+                # cache (full ~10s re-eval on the first real turn).
+                full = self._generate_and_speak(
+                    self.state.messages, threading.Event(), label="myra> ",
+                    tools=self.agent.llm_schemas() if self.agent else None)
             finally:
                 self.mic.tts_stopped()
                 self.mic.resume()
@@ -391,7 +420,12 @@ class StreamingPipelineEngine(DialogueEngine):
             "or — if silence feels right (they're working, thinking, or "
             "wanted space) — reply with exactly [stay-silent] and nothing "
             "else. Never guilt them for being quiet.")
-        full = "".join(self.llm.stream(self.state.messages)).strip()
+        # Same tool schemas as normal turns — a tools-less render changes the
+        # prompt prefix and resets the KV cache (seen live as '[ cache reset ]'
+        # + seconds of re-eval right after every silence turn).
+        full = "".join(self.llm.stream(
+            self.state.messages,
+            tools=self.agent.llm_schemas() if self.agent else None)).strip()
         self.state.add_assistant(full)
         spoken = _strip_unspeakable(_strip_tool_calls(full)).strip()
         self._silence_backoff = min(self._silence_backoff * 2, 8.0)
@@ -586,9 +620,12 @@ class StreamingPipelineEngine(DialogueEngine):
                 # for one and the whole turn fired nothing.
                 nudge = None
                 if self.agent and not nudged:
+                    spoken_txt = _strip_tool_calls(full)
                     searched = any(c in ("web_search", "fetch_page")
                                    for c in self._round_tools)
-                    if _UNKEPT_PROMISE.search(_strip_tool_calls(full)):
+                    if _MID_TASK_STALL.search(spoken_txt):
+                        nudge = _CONTINUE_NUDGE
+                    elif _UNKEPT_PROMISE.search(spoken_txt):
                         nudge = _PROMISE_NUDGE
                     elif not searched and _TEMPORAL_QUERY.search(user_text):
                         nudge = _SEARCH_NUDGE
@@ -874,9 +911,12 @@ class TextPipelineEngine(DialogueEngine):
             if not calls:
                 nudge = None
                 if self.agent and not nudged:
+                    spoken_txt = _strip_tool_calls(full)
                     searched = any(c in ("web_search", "fetch_page")
                                    for c in round_tools)
-                    if _UNKEPT_PROMISE.search(_strip_tool_calls(full)):
+                    if _MID_TASK_STALL.search(spoken_txt):
+                        nudge = _CONTINUE_NUDGE
+                    elif _UNKEPT_PROMISE.search(spoken_txt):
                         nudge = _PROMISE_NUDGE
                     elif not searched and _TEMPORAL_QUERY.search(text):
                         nudge = _SEARCH_NUDGE

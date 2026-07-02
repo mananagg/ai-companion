@@ -318,6 +318,22 @@ class SQLiteMemory(Memory):
         # Heuristic fact extraction on USER turns only (substep 3).
         if self.fact_extraction_enabled and role == "user":
             for kind, subject, value in _extract_facts(content):
+                # Identity guard: STT mishears names constantly ("Manan" →
+                # "Mike"), and one bad transcription must not overwrite an
+                # established identity. A DIFFERENT name is only accepted
+                # with strong evidence: spelled out letter-by-letter, or an
+                # explicit "call me X".
+                if subject == "user.name":
+                    current = next((f["content"] for f in self.facts_about("user")
+                                    if f["subject"] == "user.name"), None)
+                    strong = (_spelled_name(content) is not None
+                              or re.search(r"\bcall me\b", content, re.I))
+                    if (current and value.lower() != current.lower()
+                            and not strong):
+                        print(f"[ memory: ignoring name change "
+                              f"'{current}'→'{value}' (weak evidence — say "
+                              f"'call me {value}' or spell it to change) ]")
+                        continue
                 self.remember_fact(subject, value, kind=kind, source_turn_id=turn_id)
 
     # ---- Affect (A4.5) ----
@@ -454,9 +470,14 @@ class SQLiteMemory(Memory):
             if len(self._index_ids) == 0:
                 return []
             qvec = self._embedder.encode([query], normalize_embeddings=True)[0]
-            qvec = qvec.astype(np.float32)
+            qvec = np.nan_to_num(qvec.astype(np.float32))
             # Cosine sim == dot product (we normalised both). Higher = closer.
-            sims = self._index_vecs @ qvec
+            # Inputs are pre-validated finite (see _rebuild_index); macOS
+            # Accelerate BLAS still raises spurious FPE flags in sgemm, so we
+            # silence errstate for the matmul and belt with nan_to_num.
+            with np.errstate(all="ignore"):
+                sims = np.nan_to_num(self._index_vecs @ qvec,
+                                     nan=-1.0, posinf=-1.0, neginf=-1.0)
             if len(sims) <= pool:
                 order = np.argsort(-sims)
             else:
@@ -537,24 +558,42 @@ class SQLiteMemory(Memory):
 
     def _rebuild_index(self):
         """Pull every embedding row into a single (N, dim) float32 array
-        plus a parallel id list. Held under the index lock."""
+        plus a parallel id list — VALIDATING each row. Corrupt rows (wrong
+        byte length, NaN/Inf values — these caused divide-by-zero/overflow
+        warnings in the similarity matmul and garbage recall) are dropped
+        from the index AND deleted from the table so the next boot's
+        backfill regenerates them cleanly. Self-healing."""
         with self._lock:
             rows = self._db.execute(
                 "SELECT source_id, embedding FROM embeddings "
                 "WHERE source_kind='turn' ORDER BY id ASC"
             ).fetchall()
-        if not rows:
-            with self._index_lock:
-                self._index_vecs = np.zeros((0, self.embed_dim), dtype=np.float32)
-                self._index_ids = []
-            return
-        ids = [r[0] for r in rows]
-        # Each BLOB is a flat float32; stack into one matrix.
-        vecs = np.stack([
-            np.frombuffer(r[1], dtype=np.float32) for r in rows
-        ]).astype(np.float32)
+        ids, vec_list, bad_ids = [], [], []
+        want_bytes = self.embed_dim * 4          # float32
+        for sid, blob in rows:
+            if not blob or len(blob) != want_bytes:
+                bad_ids.append(sid)
+                continue
+            v = np.frombuffer(blob, dtype=np.float32)
+            if not np.all(np.isfinite(v)) or float(np.abs(v).max()) > 1e3:
+                bad_ids.append(sid)
+                continue
+            ids.append(sid)
+            vec_list.append(v)
+        if bad_ids:
+            print(f"[ memory: dropped {len(bad_ids)} corrupt embeddings — "
+                  "they'll regenerate on next boot ]")
+            with self._lock:
+                ph = ",".join("?" * len(bad_ids))
+                self._db.execute(
+                    f"DELETE FROM embeddings WHERE source_kind='turn' "
+                    f"AND source_id IN ({ph})", bad_ids)
+                self._db.commit()
         with self._index_lock:
-            self._index_vecs = vecs
+            if vec_list:
+                self._index_vecs = np.stack(vec_list).astype(np.float32)
+            else:
+                self._index_vecs = np.zeros((0, self.embed_dim), dtype=np.float32)
             self._index_ids = ids
 
     def _embed_and_store(self, source_kind: str, source_id: int, text: str):

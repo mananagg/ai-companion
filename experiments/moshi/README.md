@@ -30,3 +30,14 @@ why the blueprint says Thinker/Talker. Paths from here:
 ## Env safety
 Everything here lives in `.venv-moshi/`. The main project venv stays clean
 (moshi's deps once broke it — hence this isolation policy).
+
+## Verdict (Manan, July 2026 — live test)
+- Full-duplex FEEL: excellent. Latency: loved it. **This is the target UX.**
+- Responses: too short ("Yes, I do." / "Yes, I can."), doesn't act on asks,
+  hallucinates heavily, closed personality — as predicted, unusable as the
+  brain.
+- Conclusion: **the duplex interaction model is validated; the model is not.**
+  Direction: keep MYRA's Thinker; pursue a steerable Talker (PersonaPlex-
+  style persona control, inner-monologue bridge, or fine-tuned S2S when
+  open weights allow). The shutdown "leaked semaphore" warning is benign
+  (multiprocessing cleanup noise).
