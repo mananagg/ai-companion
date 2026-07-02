@@ -99,20 +99,33 @@ class _TextExtractor(HTMLParser):
 
 def make_web_search_tool(max_results: int = 5) -> Tool:
     def web_search(query: str) -> str:
+        import time as _time
         from ddgs import DDGS
-        try:
-            results = list(DDGS().text(query, max_results=max_results))
-        except Exception as e:
-            return f"search failed: {e}"
+        results, last_err = [], None
+        # DDGS rate-limits sporadically; one quick retry rescues most misses
+        # instead of MYRA claiming she "can't access tools."
+        for attempt in range(2):
+            try:
+                results = list(DDGS().text(query, max_results=max_results))
+                if results:
+                    break
+            except Exception as e:
+                last_err = e
+                print(f"[ web_search attempt {attempt + 1} failed: {e} ]")
+                _time.sleep(1.0)
         if not results:
-            return "no results found"
+            return (f"search failed ({last_err}). Tell the user the lookup "
+                    "failed and you'll gladly retry — do NOT invent an answer.")
         lines = []
         for r in results:
             title = (r.get("title") or "").strip()
             url = (r.get("href") or r.get("url") or "").strip()
             body = (r.get("body") or "").strip()
             lines.append(f"- {title}\n  {url}\n  {body}")
-        return DATA_FRAME_HEADER + "\n".join(lines)
+        return (DATA_FRAME_HEADER + "\n".join(lines) +
+                "\n(If the exact figure the user asked for — a price, score, "
+                "temperature — is not in these snippets, call fetch_page on "
+                "the most relevant URL to get the live value.)")
 
     return Tool(
         spec=ToolSpec("web_search", base_risk=Risk.ALLOW, network=True),

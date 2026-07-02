@@ -24,12 +24,16 @@ from typing import List, Tuple
 
 from .interfaces import DialogueEngine, STTEngine, LLMEngine, TTSEngine, Memory
 
-# Chunk boundary regex. Split on sentence enders (. ! ?) only when followed
-# by whitespace/end — so "U.S." and "3.5" stay whole — and on , ; : before a
-# space for the latency-hiding early flush. NOT on hyphens ("up-to-date" must
-# stay one word). Newlines always flush.
+# Chunk boundary regex. FULL sentences only (. ! ? before whitespace/end, or
+# newline) — comma/colon flushing chopped prosody into robotic fragments
+# ("Sure," as its own clip). Kokoro voices a whole sentence far more
+# naturally, and with the prompt cache TTFT is low enough that we don't need
+# sub-sentence latency hiding. "U.S." / "3.5" stay whole; never split hyphens.
+# The lookbehind blocks splitting after dotted initialisms ("U.S. market"
+# must not break after "U.S."): a period preceded by <dot><letter> is an
+# abbreviation dot, not a sentence end.
 _SENTENCE_END = re.compile(
-    r"(.+?(?:[.!?]+(?=\s|$)|[,;:](?=\s)|\n))", re.DOTALL)
+    r"(.+?(?:(?<!\.[A-Za-z])[.!?]+(?=\s|$)|\n))", re.DOTALL)
 
 # Stage directions (*sigh*, *no response*) and markdown emphasis (_word_, `code`)
 # leaked into the LLM's spoken output read terribly: Kokoro literally says
@@ -187,10 +191,23 @@ class ConversationState:
         from .affect import AffectEngine
         self.affect = AffectEngine(memory)
         self.affect_now = self.affect.current()
-        # Cross-session continuity: seed with the tail of prior conversations
-        # so a restart doesn't feel like amnesia.
-        for t in memory.recent_turns(seed_recent_n):
-            self.messages.append({"role": t["role"], "content": t["content"]})
+        # Cross-session continuity WITHOUT mid-thread resumption: prior turns
+        # used to be seeded as live messages, so MYRA opened by continuing the
+        # old conversation. Now the last thread is a BACKGROUND note — every
+        # session starts fresh; she may briefly OFFER to pick it up, and
+        # vector recall fetches older context on demand.
+        tail = memory.recent_turns(seed_recent_n)
+        if tail:
+            lines = "\n".join(
+                f"- {'they said' if t['role'] == 'user' else 'you said'}: "
+                f"\"{t['content'][:140]}\"" for t in tail[-4:])
+            self.messages.append({"role": "system", "content": (
+                "## Where the LAST conversation left off (background only):\n"
+                + lines +
+                "\n\nThis is a NEW conversation — do NOT continue the old "
+                "thread unprompted. Greet fresh. At most, offer once, in one "
+                "short clause, to pick it back up if it feels unfinished."
+            )})
 
     def begin_turn(self, user_text: str) -> List[dict]:
         """Append this turn's context + user message; return the full list."""
@@ -230,7 +247,16 @@ class ConversationState:
 
     def _context_block(self, user_text: str) -> str:
         parts = []
-        # Current mood first — colours the whole reply.
+        # Ground her in NOW — the base model's training ends earlier, so
+        # without this she treats the current year as "the future."
+        parts.append(
+            "FACT — today's date: " + time.strftime("%A, %B %d, %Y")
+            + ", " + time.strftime("%I:%M %p")
+            + ". The current year is " + time.strftime("%Y")
+            + ". It is the PRESENT (your training data is older — trust "
+            "this date, and never describe " + time.strftime("%Y")
+            + " or earlier as 'the future').")
+        # Current mood — colours the whole reply.
         parts.append(self.affect.describe(self.affect_now))
         facts = (self.memory.facts_about("")
                  if hasattr(self.memory, "facts_about") else [])
@@ -311,9 +337,13 @@ class StreamingPipelineEngine(DialogueEngine):
         Generated for personality, with a safe fallback."""
         try:
             self.state.add_system(
-                "Greet them in ONE short, warm spoken sentence — like a friend "
-                "saying hi as you walk in. Use their name if you know it. No "
-                "questions list, no 'how can I help'.")
+                "Open a BRAND-NEW conversation in one or two short spoken "
+                "sentences: a warm hello using their name (or a nickname that "
+                "fits your relationship), then ask what's on their mind. If "
+                "the background shows the last thread felt unfinished, you "
+                "may add ONE short clause offering to pick it back up — "
+                "otherwise don't mention it. Never dive back into old topics "
+                "as if no time passed.")
             self.sink.emit({"type": "state", "value": "speaking"})
             # Gate the mic during the greeting exactly like a normal turn, so
             # MYRA's own voice/echo doesn't poison the first real listen.
