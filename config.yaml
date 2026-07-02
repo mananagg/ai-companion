@@ -79,6 +79,7 @@ audio:
   continuation_silence_ms: 1800  # extended patience when the transcript looks mid-thought (ends in "uh"/"and"/"have"…). Semantic endpointing waits this long before cutting you off so you can pause to think.
   min_speech_ms: 250             # ignore blips shorter than this
   barge_in_min_ms: 300           # debounce barge-in (sustained ms of loud frames needed). Higher = harder for echo bursts to trip
+  silence_checkin_s: 25          # mid-conversation quiet before MYRA reads the moment (check in softly or give space). Backoff doubles each round; 0 = off
   input_device: ""               # same substring match as output_device; empty = system default
   # Acoustic echo cancellation (Speex DSP). Subtracts the AI's voice from
   # the mic so laptop speakers work without feedback. Requires:
@@ -129,6 +130,7 @@ agent:
     open_app:        {enabled: true}
     open_path:       {enabled: true}
     run_shell:       {enabled: false}    # set true to allow gated shell access
+    stock_price:     {enabled: true}     # live quotes via yfinance (ALLOW; read-only)
     see_screen:      {enabled: false}    # A4 screen awareness; pulls a ~2GB vision model. Confirm-gated.
   vision:
     model: mlx-community/Qwen2-VL-2B-Instruct-4bit   # local VLM for see_screen

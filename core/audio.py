@@ -265,7 +265,8 @@ class Microphone:
 
     # ---- capture one full utterance (blocking) ----
     def listen_utterance(self, on_frame=None, on_reset=None,
-                         endpoint_check=None, abort_check=None) -> np.ndarray:
+                         endpoint_check=None, abort_check=None,
+                         max_wait_s: float = None) -> np.ndarray:
         """Wait for speech to start, collect until a trailing silence, return
         the float32 audio of the utterance.
 
@@ -289,6 +290,11 @@ class Microphone:
         trailing_silence = 0
         limit = silence_frames_to_end   # current endpoint threshold (may extend)
         checked = False                 # endpoint_check is one-shot per pause
+        wait_start = time.time()
+        # Set True when we give up waiting for speech (max_wait_s) — lets the
+        # dialogue layer run a context-aware "silence turn" instead of
+        # blocking forever.
+        self.last_wait_timed_out = False
 
         while True:
             # Abort while waiting for speech (e.g. UI typed a turn). Only
@@ -299,6 +305,10 @@ class Microphone:
                         return np.zeros(0, dtype=np.float32)
                 except Exception:
                     pass
+            if (not in_speech and max_wait_s is not None
+                    and time.time() - wait_start > max_wait_s):
+                self.last_wait_timed_out = True
+                return np.zeros(0, dtype=np.float32)
             frame, speaking = self._pop_next_frame()
             if frame is None:
                 time.sleep(self.frame_ms / 1000)

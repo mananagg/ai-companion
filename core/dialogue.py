@@ -293,7 +293,8 @@ class ConversationState:
 class StreamingPipelineEngine(DialogueEngine):
     def __init__(self, mic, stt: STTEngine, llm: LLMEngine,
                  tts: TTSEngine, memory: Memory, persona: str, sample_rate: int,
-                 half_duplex: bool = True, agent=None, sink=None):
+                 half_duplex: bool = True, agent=None, sink=None,
+                 silence_checkin_s: float = 25.0):
         self.mic = mic
         self.stt = stt
         self.llm = llm
@@ -305,6 +306,12 @@ class StreamingPipelineEngine(DialogueEngine):
         from .bridge import NullSink
         self.sink = sink or NullSink()
         self._pending_say = None      # typed UI turn awaiting handling
+        # Silence understanding: after this many seconds of mid-conversation
+        # quiet, MYRA decides (from context) whether to check in softly or
+        # give space. 0/None disables. Backoff doubles so she never nags.
+        self.silence_checkin_s = silence_checkin_s or None
+        self._silence_backoff = 1.0
+        self._user_turns = 0
         # A1.5: half_duplex=True suppresses mic during TTS to break the
         # AI-voice-loops-back feedback path. Re-enable spoken barge-in in A2
         # once we have echo cancellation.
@@ -367,6 +374,48 @@ class StreamingPipelineEngine(DialogueEngine):
         finally:
             self.sink.emit({"type": "state", "value": "idle"})
 
+    def _silence_turn(self):
+        """The user went quiet mid-conversation. Let MYRA read the moment:
+        soft check-in, pick the thread back up, or deliberately give space.
+        Generated TEXT-FIRST so the stay-silent choice never reaches the
+        speakers; backoff doubles each quiet round so she never nags."""
+        waited = int((self.silence_checkin_s or 0) * self._silence_backoff)
+        last_user = next((m["content"] for m in reversed(self.state.messages)
+                          if m["role"] == "user"), "")
+        print(f"[ silence: {waited}s — deciding how to respond ]", flush=True)
+        self.state.add_system(
+            f"The user has said nothing for about {waited} seconds. Their "
+            f"last words were: \"{last_user[:120]}\". Read the moment from "
+            "context and your mood: a gentle one-line check-in ('still "
+            "there?' / 'take your time'), softly picking the thread back up, "
+            "or — if silence feels right (they're working, thinking, or "
+            "wanted space) — reply with exactly [stay-silent] and nothing "
+            "else. Never guilt them for being quiet.")
+        full = "".join(self.llm.stream(self.state.messages)).strip()
+        self.state.add_assistant(full)
+        spoken = _strip_unspeakable(_strip_tool_calls(full)).strip()
+        self._silence_backoff = min(self._silence_backoff * 2, 8.0)
+        if not spoken or "stay-silent" in full.lower():
+            print("[ silence: chose to give space ]", flush=True)
+            self.state.end_turn("")
+            return
+        print(f"myra> {spoken}", flush=True)
+        self.sink.emit({"type": "state", "value": "speaking"})
+        if self.half_duplex:
+            self.mic.suppress()
+        else:
+            self.mic.tts_started()
+        try:
+            sentences, rem = _flush_sentences(spoken + " ")
+            for s in (sentences or [spoken]):
+                self.tts.speak(s, self.mic.user_speaking)
+        finally:
+            self.mic.tts_stopped()
+            self.mic.resume()
+        self.sink.emit({"type": "ai", "text": spoken})
+        self.sink.emit({"type": "state", "value": "idle"})
+        self.state.end_turn(spoken)
+
     def _one_turn(self):
         print("[ turn: listening… ]", flush=True)
         self.sink.emit({"type": "state", "value": "listening"})
@@ -378,11 +427,16 @@ class StreamingPipelineEngine(DialogueEngine):
             text = self._pending_say.strip()
             self._pending_say = None
         if not text:
+            if getattr(self.mic, "last_wait_timed_out", False):
+                self._silence_turn()
+                return
             # Surface misses so the testing transcript shows whether MYRA is
             # mis-hearing / hearing echo vs genuinely idle.
             self.sink.emit({"type": "notice", "text": "(didn't catch that)"})
             self.sink.emit({"type": "state", "value": "idle"})
             return
+        self._user_turns += 1
+        self._silence_backoff = 1.0     # they spoke — reset the patience curve
         print(f"you> {text}")
         self.sink.emit({"type": "user", "text": text})
         self.sink.emit({"type": "state", "value": "thinking"})
@@ -450,6 +504,12 @@ class StreamingPipelineEngine(DialogueEngine):
         STT-at-endpoint latency drops from ~300ms to ~50ms. Falls back to
         batch transcribe for non-streaming engines (faster-whisper).
         """
+        # Wait at most this long for speech to start; a timeout hands control
+        # to the silence-understanding turn (only armed mid-conversation).
+        max_wait = None
+        if self.silence_checkin_s and self._user_turns > 0:
+            max_wait = self.silence_checkin_s * self._silence_backoff
+
         if getattr(self.stt, "supports_streaming", False):
             self.stt.start_stream()
             # Semantic endpointing: when the normal silence window elapses,
@@ -460,16 +520,19 @@ class StreamingPipelineEngine(DialogueEngine):
                 on_reset=lambda: (self.stt.end_stream(), self.stt.start_stream()),
                 endpoint_check=lambda: not _looks_incomplete(self.stt.partial_text()),
                 abort_check=self._poll_typed_input,
+                max_wait_s=max_wait,
             )
             text = self.stt.end_stream()
-            print(f"[ heard ({len(text)} chars): {text[:60]!r} ]", flush=True)
+            if not getattr(self.mic, "last_wait_timed_out", False):
+                print(f"[ heard ({len(text)} chars): {text[:60]!r} ]", flush=True)
             return text
         # Non-streaming fallback: collect then transcribe (no partial mid-stream,
         # so no semantic endpointing — just the fixed silence window).
-        audio = self.mic.listen_utterance(abort_check=self._poll_typed_input)
-        if self._pending_say is not None:
+        audio = self.mic.listen_utterance(abort_check=self._poll_typed_input,
+                                          max_wait_s=max_wait)
+        if self._pending_say is not None or not len(audio):
             return ""
-        secs = len(audio) / float(self.sr) if len(audio) else 0
+        secs = len(audio) / float(self.sr)
         text = self.stt.transcribe(audio, self.sr)
         print(f"[ heard {secs:.1f}s → ({len(text)} chars): {text[:60]!r} ]", flush=True)
         return text

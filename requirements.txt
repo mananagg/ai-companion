@@ -22,3 +22,4 @@ speexdsp             # A1.5 acoustic echo cancellation (requires `brew install s
 #                    # slow for live); revisit on better HW or an optimized
 #                    # build. Pins numpy<2 (conflicts w/ kokoro/parakeet) —
 #                    # would need an isolated venv/subprocess.
+yfinance             # live stock quotes (stock_price tool)

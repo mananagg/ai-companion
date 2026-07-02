@@ -151,4 +151,6 @@ def build_dialogue(cfg: Config):
     return dialogue_cls(
         mic, stt, llm, tts, memory, persona, sr,
         half_duplex=half_duplex, agent=agent, sink=sink,
+        silence_checkin_s=float(
+            cfg.get("audio", "silence_checkin_s", default=25) or 0),
     )

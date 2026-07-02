@@ -281,6 +281,37 @@ def make_list_dir_tool(resolve) -> Tool:
     )
 
 
+# ----------------------------- finance -----------------------------
+def make_stock_price_tool() -> Tool:
+    def stock_price(symbol: str) -> str:
+        import yfinance as yf
+        sym = (symbol or "").strip().upper()
+        if not re.match(r"^[A-Z0-9.\-^=]{1,12}$", sym):
+            return ("error: pass a ticker SYMBOL (e.g. AAPL, MRVL, TSLA). "
+                    "If you only know the company name, web_search the ticker "
+                    "first, then call this again.")
+        try:
+            info = yf.Ticker(sym).fast_info
+            price = float(info.last_price)
+            cur = info.currency or "USD"
+        except Exception as e:
+            return (f"error: no quote for '{sym}' ({e}). Verify the ticker "
+                    "via web_search and retry.")
+        return (DATA_FRAME_HEADER +
+                f"{sym}: {price:.2f} {cur} (latest market price)")
+
+    return Tool(
+        spec=ToolSpec("stock_price", base_risk=Risk.ALLOW, network=True),
+        description=("Get the CURRENT market price of a stock by ticker "
+                     "symbol (AAPL, MRVL, …). Always use this for stock "
+                     "prices — never estimate from search snippets."),
+        parameters={"type": "object", "properties": {
+            "symbol": {"type": "string", "description": "ticker symbol"}},
+            "required": ["symbol"]},
+        fn=stock_price,
+    )
+
+
 def build_registry(cfg, resolve=None) -> ToolRegistry:
     """Build the tool registry from config. Each tool is opt-in via config —
     capability allowlist, never god-mode by default. `resolve` is the
@@ -305,4 +336,7 @@ def build_registry(cfg, resolve=None) -> ToolRegistry:
     ld = t.get("list_dir", {}) or {}
     if ld.get("enabled", True):
         reg.register(make_list_dir_tool(resolve))
+    sp = t.get("stock_price", {}) or {}
+    if sp.get("enabled", True):
+        reg.register(make_stock_price_tool())
     return reg
