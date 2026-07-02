@@ -5,7 +5,11 @@
 # ============================================================
 
 dialogue:
-  engine: streaming_pipeline     # streaming_pipeline | full_duplex (future PersonaPlex/Moshi-class)
+  # streaming_pipeline: turn-based, mic muted while MYRA talks (robust on speakers)
+  # full_duplex:       FD-1 — mic open while she speaks, spoken interruption,
+  #                    truthful interrupted-memory. Best with headphones/AEC.
+  # text_pipeline:     keyboard harness (run.py --text)
+  engine: streaming_pipeline
 
 stt:
   engine: whisper_mlx            # whisper_mlx (most accurate) | parakeet_mlx (fastest) | faster_whisper (CPU)

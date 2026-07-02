@@ -395,15 +395,19 @@ class StreamingPipelineEngine(DialogueEngine):
                 self.state.add_assistant(full_retry)
                 full = (full + "\n" + full_retry).strip()
         finally:
-            # Always reset: lifts any suppression, drops AI-voice echo, clears
-            # debounce, and pops the mic out of TTS-active mode.
+            interrupted = getattr(self, "_turn_interrupted", False)
+            # Reset the mic — but after a barge-in KEEP the buffered frames:
+            # they hold the words the user already said while interrupting.
             self.mic.tts_stopped()
-            self.mic.resume()
+            self.mic.resume(preserve_frames=interrupted)
 
-        # Persist the *speakable* assistant text only — what the user actually
-        # heard. Stage directions and tool-call machinery don't get persisted
-        # into memory, so they can't come back as few-shot poison via recall.
-        spoken = _strip_unspeakable(_strip_tool_calls(full)).strip()
+        # Persist ONLY what the user actually heard. On interruption that's
+        # the sentences that finished playing — not the model's full text.
+        if interrupted:
+            spoken = " ".join(getattr(self, "_turn_played", [])).strip()
+            print("[ interrupted — persisting only spoken part ]")
+        else:
+            spoken = _strip_unspeakable(_strip_tool_calls(full)).strip()
         self.sink.emit({"type": "ai", "text": spoken})
         self.sink.emit({"type": "state", "value": "idle"})
         self.state.end_turn(spoken)
@@ -466,6 +470,8 @@ class StreamingPipelineEngine(DialogueEngine):
         round_temp = None
         any_calls = False
         self._round_tools = []
+        self._turn_played = []
+        self._turn_interrupted = False
         user_text = next((m["content"] for m in reversed(self.state.messages)
                           if m["role"] == "user"), "")
         for _ in range(max_rounds):
@@ -475,6 +481,11 @@ class StreamingPipelineEngine(DialogueEngine):
             round_temp = None
             self.state.add_assistant(full)
             spoken_all.append(_strip_tool_calls(full))
+            self._turn_played.extend(getattr(self, "_gs_played", []))
+            if getattr(self, "_gs_interrupted", False):
+                # The user is talking — stop generating, go listen to them.
+                self._turn_interrupted = True
+                break
             calls = parse_tool_calls(full) if self.agent else []
             if not calls:
                 # One corrective round when follow-through is missing: either
@@ -551,7 +562,7 @@ class StreamingPipelineEngine(DialogueEngine):
         speak_start = time.time()
         sentence_q: "queue.Queue" = queue.Queue(maxsize=10)
         audio_q: "queue.Queue" = queue.Queue(maxsize=2)
-        state = {"interrupted": False}
+        state = {"interrupted": False, "played": []}
         # A4.5: mood → speaking pace for this turn.
         tts_speed = None
         try:
@@ -573,7 +584,7 @@ class StreamingPipelineEngine(DialogueEngine):
                         continue
                     artifact = self.tts.synth(spoken, speed=tts_speed)
                     if artifact is not None and not state["interrupted"]:
-                        audio_q.put(artifact)
+                        audio_q.put((spoken, artifact))
             finally:
                 audio_q.put(_PRODUCER_DONE)
 
@@ -584,8 +595,12 @@ class StreamingPipelineEngine(DialogueEngine):
                     return
                 if state["interrupted"]:
                     continue
-                self._emit_levels(item, barge, state)  # live audio → ring
-                self.tts.play_audio(item, barge)
+                spoken, artifact = item
+                self._emit_levels(artifact, barge, state)  # live audio → ring
+                self.tts.play_audio(artifact, barge)
+                # Record what was ACTUALLY heard — on interruption, memory
+                # must not claim MYRA said things that never played.
+                state["played"].append(spoken)
                 if not self.half_duplex and self._barged(barge, speak_start):
                     state["interrupted"] = True
             # ensure the ring settles when the turn ends
@@ -654,6 +669,11 @@ class StreamingPipelineEngine(DialogueEngine):
                     pass
                 pw.join(timeout=5.0)
             print()
+            # Full-duplex correctness: expose what actually played + whether
+            # the user cut in, so the turn can persist truthfully and keep
+            # the interrupting speech.
+            self._gs_played = list(state["played"])
+            self._gs_interrupted = bool(state["interrupted"])
         return full
 
     def _emit_levels(self, item, barge, state, fps: int = 30):
@@ -789,17 +809,32 @@ class TextPipelineEngine(DialogueEngine):
         return spoken
 
 
-class FullDuplexEngine(DialogueEngine):
-    """Future: true concurrent listen+speak via a speech-to-speech model
-    (NVIDIA PersonaPlex / Kyutai Moshi). Prefer a Thinker/Talker split so the
-    LLM stays in text/hidden-state space and keeps tool-calling + memory.
-    Implements DialogueEngine so it swaps in with zero changes upstream."""
+class FullDuplexEngine(StreamingPipelineEngine):
+    """FD-1: real concurrency in the Thinker/Talker pipeline.
+
+    What makes it duplex (vs the half-duplex default):
+    - The mic stays OPEN while MYRA speaks (AEC + raised VAD threshold +
+      sustained-speech debounce filter her own voice out).
+    - Spoken barge-in interrupts her mid-sentence; generation stops.
+    - Truthful memory: only the sentences that actually played are persisted.
+    - The words the user said WHILE interrupting are kept (mic buffer is
+      preserved across the barge), so she answers what you actually said.
+
+    Best experienced with headphones; on speakers AEC does the isolation.
+    FD-2 (research track) evaluates a true S2S model (Moshi/PersonaPlex) as
+    the Talker — same interface, drop-in via config, per blueprint §8.0.
+    """
 
     def __init__(self, *args, **kwargs):
-        self._args = (args, kwargs)
+        kwargs["half_duplex"] = False   # open mic during speech — the point
+        super().__init__(*args, **kwargs)
+        # Duplex needs a stricter barge gate than the default: with the mic
+        # open, a cough or echo blip must not kill her mid-sentence.
+        if getattr(self.mic, "barge_in_min_ms", 0) < 350:
+            self.mic.barge_in_min_ms = 350
+            self.mic._barge_frames_needed = max(
+                1, int(350 / self.mic.frame_ms))
 
     def run(self) -> None:
-        raise NotImplementedError(
-            "FullDuplexEngine is the Stage-A1.5+ upgrade. Wire a full-duplex "
-            "S2S backend (PersonaPlex/Moshi) here once hardware allows."
-        )
+        print("[ dialogue: FULL-DUPLEX mode — interrupt her any time ]")
+        super().run()

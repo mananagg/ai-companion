@@ -185,6 +185,16 @@ Each phase ships something usable. Don't start a phase before the previous one f
 
 ---
 
+## 6b. Learning loops (decision, July 2026)
+Three tiers, first two active NOW with open models:
+1. **Memory/preference loop (live):** facts + affect + recall — MYRA learns the
+   user without touching weights. Model-agnostic.
+2. **Data flywheel (live):** every turn is stored hash-chained in SQLite — this
+   corpus becomes the fine-tuning set for the future own-model.
+3. **Weight loops (later, staged):** LoRA fine-tunes of open models on MLX
+   (distill MYRA-specific behavior) → own model from scratch as the LAST step,
+   not the gate. Loops built today pay off at every tier.
+
 ## 7. Open questions to resolve as we go
 - Codename + domain.
 - Target hardware floor (min GPU/VRAM, or CPU-only support?).

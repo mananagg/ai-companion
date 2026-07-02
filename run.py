@@ -54,6 +54,8 @@ def main():
                     help="text mode: same brain, no audio stack")
     ap.add_argument("--ui", action="store_true",
                     help="expose the WebSocket UI bridge for the Swift app")
+    ap.add_argument("--duplex", action="store_true",
+                    help="full-duplex mode: interrupt MYRA mid-sentence")
     ap.add_argument("--config", default="config.yaml")
     args = ap.parse_args()
 
@@ -63,6 +65,8 @@ def main():
     cfg = Config.load(args.config)
     if args.text:
         cfg.set("dialogue", "engine", value="text_pipeline")
+    if args.duplex:
+        cfg.set("dialogue", "engine", value="full_duplex")
     if args.ui:
         cfg.set("ui", "enabled", value=True)
 

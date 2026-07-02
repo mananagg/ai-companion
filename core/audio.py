@@ -204,13 +204,16 @@ class Microphone:
         with self._lock:
             self._frames.clear()
 
-    def resume(self):
-        """Lift the gate. Discard anything captured while suppressed (would
-        be the tail of the AI's own voice through the mic)."""
-        with self._lock:
-            self._frames.clear()
-        self._user_speaking.clear()
-        self._loud_run = 0
+    def resume(self, preserve_frames: bool = False):
+        """Lift the gate. By default discards anything captured while the AI
+        spoke (its own voice through the mic). `preserve_frames=True` keeps
+        the buffer — used after a barge-in so the words the user ALREADY said
+        while interrupting aren't thrown away (full-duplex correctness)."""
+        if not preserve_frames:
+            with self._lock:
+                self._frames.clear()
+            self._user_speaking.clear()
+            self._loud_run = 0
         if self.aec is not None:
             self.aec.reset()  # drop any leftover reference frames between turns
         self._suppress_input.clear()
