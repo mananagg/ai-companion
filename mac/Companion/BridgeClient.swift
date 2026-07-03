@@ -27,6 +27,9 @@ final class BridgeClient: ObservableObject {
     /// Live speech amplitude (0…1) streamed from the core while MYRA talks —
     /// drives the ring. Decays to 0 when she's quiet (no canned loop).
     @Published var level: CGFloat = 0
+    /// A7: latest point request (screen fractions + label); consumed by the
+    /// pointer overlay.
+    @Published var pointRequest: (x: Double, y: Double, label: String)?
 
     private var task: URLSessionWebSocketTask?
     private let url: URL
@@ -112,6 +115,10 @@ final class BridgeClient: ObservableObject {
             }
         case "notice":
             if let t = obj["text"] as? String { transcript.append(.init(who: "sys", text: t)) }
+        case "point":
+            if let x = obj["x"] as? Double, let y = obj["y"] as? Double {
+                pointRequest = (x, y, obj["label"] as? String ?? "")
+            }
         default:
             break
         }

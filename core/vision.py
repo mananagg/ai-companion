@@ -41,3 +41,29 @@ class VisionModel:
         text = out.text if hasattr(out, "text") else (
             out[0] if isinstance(out, tuple) else out)
         return (str(text) or "").strip()
+
+    def locate(self, image_path: str, thing: str):
+        """A7 grounding: find `thing` in the image; return (x_frac, y_frac)
+        in 0..1 image fractions, or None if not found/parseable.
+
+        Qwen2-VL grounding emits coordinates on a 0-1000 scale (either its
+        native box format or JSON when asked). We ask for JSON, then parse
+        ANY 2 or 4 numbers defensively — model formatting varies. Upgrade
+        path per blueprint: Molmo2 (SOTA pointing) when MLX support lands."""
+        import re
+        raw = self.describe(
+            image_path,
+            f"Locate the {thing} in this image. Reply with ONLY JSON: "
+            '{"bbox":[x1,y1,x2,y2]} using coordinates on a 0-1000 scale '
+            "(top-left origin). No other text.")
+        nums = [float(n) for n in re.findall(r"-?\d+(?:\.\d+)?", raw)][:4]
+        if len(nums) >= 4:
+            x = (nums[0] + nums[2]) / 2.0
+            y = (nums[1] + nums[3]) / 2.0
+        elif len(nums) >= 2:
+            x, y = nums[0], nums[1]
+        else:
+            return None
+        if not (0 <= x <= 1000 and 0 <= y <= 1000):
+            return None
+        return (x / 1000.0, y / 1000.0)

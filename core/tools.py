@@ -283,31 +283,55 @@ def make_list_dir_tool(resolve) -> Tool:
 
 # ----------------------------- finance -----------------------------
 def make_stock_price_tool() -> Tool:
-    def stock_price(symbol: str) -> str:
+    def _quote(sym: str):
         import yfinance as yf
-        sym = (symbol or "").strip().upper()
-        if not re.match(r"^[A-Z0-9.\-^=]{1,12}$", sym):
-            return ("error: pass a ticker SYMBOL (e.g. AAPL, MRVL, TSLA). "
-                    "If you only know the company name, web_search the ticker "
-                    "first, then call this again.")
+        info = yf.Ticker(sym).fast_info
+        return float(info.last_price), (info.currency or "USD")
+
+    def stock_price(symbol_or_company: str) -> str:
+        import yfinance as yf
+        q = (symbol_or_company or "").strip()
+        if not q:
+            return "error: give a ticker or company name"
+        # Try as a ticker first; otherwise resolve the name via Yahoo lookup
+        # IN-TOOL (web snippets produced stale/contradictory prices).
+        tried = []
+        if re.match(r"^[A-Za-z0-9.\-^=]{1,12}$", q):
+            try:
+                price, cur = _quote(q.upper())
+                return (DATA_FRAME_HEADER +
+                        f"{q.upper()}: {price:.2f} {cur} (live market price)")
+            except Exception:
+                tried.append(q.upper())
         try:
-            info = yf.Ticker(sym).fast_info
-            price = float(info.last_price)
-            cur = info.currency or "USD"
+            hits = yf.Search(q, max_results=5).quotes or []
         except Exception as e:
-            return (f"error: no quote for '{sym}' ({e}). Verify the ticker "
-                    "via web_search and retry.")
-        return (DATA_FRAME_HEADER +
-                f"{sym}: {price:.2f} {cur} (latest market price)")
+            return f"error: lookup failed for '{q}' ({e}); retry shortly"
+        for h in hits:
+            sym = (h.get("symbol") or "").upper()
+            if not sym or sym in tried:
+                continue
+            try:
+                price, cur = _quote(sym)
+                name = h.get("shortname") or h.get("longname") or sym
+                return (DATA_FRAME_HEADER +
+                        f"{name} ({sym}): {price:.2f} {cur} (live market price)")
+            except Exception:
+                tried.append(sym)
+        return (f"error: no live quote found for '{q}'. It may not be "
+                "publicly traded — say so honestly if so.")
 
     return Tool(
         spec=ToolSpec("stock_price", base_risk=Risk.ALLOW, network=True),
-        description=("Get the CURRENT market price of a stock by ticker "
-                     "symbol (AAPL, MRVL, …). Always use this for stock "
-                     "prices — never estimate from search snippets."),
+        description=("Get the CURRENT market price of a stock. Accepts a "
+                     "ticker (AAPL) OR a company name (SpaceX, Marvell) — "
+                     "it resolves the ticker itself. ALWAYS use this for any "
+                     "stock/share price question; NEVER use web_search for "
+                     "prices, snippets are stale."),
         parameters={"type": "object", "properties": {
-            "symbol": {"type": "string", "description": "ticker symbol"}},
-            "required": ["symbol"]},
+            "symbol_or_company": {"type": "string",
+                                  "description": "ticker or company name"}},
+            "required": ["symbol_or_company"]},
         fn=stock_price,
     )
 

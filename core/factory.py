@@ -69,7 +69,7 @@ def _build_tts(cfg: Config, aec):
     return tts_cls(cfg)
 
 
-def _build_agent(cfg: Config):
+def _build_agent(cfg: Config, sink=None):
     """A3: the gated tool layer. Cage first — SecurityPolicy + AuditLog wrap
     every tool; the registry is the capability allowlist (config opt-in)."""
     a = cfg.section("agent")
@@ -91,8 +91,10 @@ def _build_agent(cfg: Config):
         print(f"[ agent: ⚠ AUDIT LOG TAMPER CHECK FAILED — {msg} ]")
     registry = build_registry(cfg, resolve=policy.resolve)
     # macOS native tools (Notes/Reminders/Calendar/open/shell). No-op off-Mac.
+    # sink lets screen tools (A7 point_screen) draw via the UI bridge.
     from .macos_tools import register_macos_tools
-    mac_added = register_macos_tools(registry, cfg, policy.resolve, policy)
+    mac_added = register_macos_tools(registry, cfg, policy.resolve, policy,
+                                     sink=sink)
     if mac_added:
         print(f"[ agent: macos tools={mac_added} ]")
     # MCP servers from config: third-party tools, same cage. Default CONFIRM.
@@ -131,7 +133,13 @@ def build_dialogue(cfg: Config):
     persona = load_persona()
     mic = Microphone(cfg, aec=aec)
     sr = cfg.get("audio", "sample_rate", default=16000)
-    agent = _build_agent(cfg)
+
+    # Sink BEFORE agent: A7 screen tools draw through the UI bridge.
+    from .bridge import build_sink
+    sink = build_sink(cfg)
+    if hasattr(sink, "start"):
+        sink.start()
+    agent = _build_agent(cfg, sink=sink)
 
     dialogue_cls = _pick(DIALOGUE_REGISTRY, engine_name, "dialogue")
     # half_duplex = mute the mic while MYRA speaks. DEFAULT TRUE: it's the
@@ -142,11 +150,6 @@ def build_dialogue(cfg: Config):
     # (best with headphones) to get interrupt back.
     half_duplex_cfg = cfg.get("audio", "half_duplex_during_tts", default=None)
     half_duplex = True if half_duplex_cfg is None else half_duplex_cfg
-
-    from .bridge import build_sink
-    sink = build_sink(cfg)
-    if hasattr(sink, "start"):
-        sink.start()
 
     return dialogue_cls(
         mic, stt, llm, tts, memory, persona, sr,

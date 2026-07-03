@@ -131,6 +131,17 @@ _CONTINUE_NUDGE = (
     "call(s) you still need, then give only the final answer."
 )
 
+# Stock/share-price questions must go through the stock_price tool (live
+# quotes) — web snippets gave stale, contradictory prices in live testing.
+_STOCK_QUERY = re.compile(
+    r"\b(stock|share)s?\s+(price|value|quote)|\bticker\b", re.IGNORECASE)
+
+_STOCK_NUDGE = (
+    "This is a stock-price question. Your next reply must be ONLY a "
+    "stock_price tool call (it accepts company names). Do not use "
+    "web_search for prices."
+)
+
 
 def _strip_tool_calls(text: str) -> str:
     """Remove tool-call machinery from a reply — it's protocol, not speech,
@@ -623,7 +634,10 @@ class StreamingPipelineEngine(DialogueEngine):
                     spoken_txt = _strip_tool_calls(full)
                     searched = any(c in ("web_search", "fetch_page")
                                    for c in self._round_tools)
-                    if _MID_TASK_STALL.search(spoken_txt):
+                    if (_STOCK_QUERY.search(user_text)
+                            and "stock_price" not in self._round_tools):
+                        nudge = _STOCK_NUDGE
+                    elif _MID_TASK_STALL.search(spoken_txt):
                         nudge = _CONTINUE_NUDGE
                     elif _UNKEPT_PROMISE.search(spoken_txt):
                         nudge = _PROMISE_NUDGE
@@ -914,7 +928,10 @@ class TextPipelineEngine(DialogueEngine):
                     spoken_txt = _strip_tool_calls(full)
                     searched = any(c in ("web_search", "fetch_page")
                                    for c in round_tools)
-                    if _MID_TASK_STALL.search(spoken_txt):
+                    if (_STOCK_QUERY.search(text)
+                            and "stock_price" not in round_tools):
+                        nudge = _STOCK_NUDGE
+                    elif _MID_TASK_STALL.search(spoken_txt):
                         nudge = _CONTINUE_NUDGE
                     elif _UNKEPT_PROMISE.search(spoken_txt):
                         nudge = _PROMISE_NUDGE

@@ -227,6 +227,50 @@ def make_see_screen_tool(vision) -> Tool:
     )
 
 
+# ----------------------------- A7: point at the screen -----------------------------
+def make_point_screen_tool(vision, sink) -> Tool:
+    import os
+    import tempfile
+
+    def point_screen(thing: str) -> str:
+        fd, path = tempfile.mkstemp(suffix=".jpg", prefix="myra-point-")
+        os.close(fd)
+        try:
+            r = subprocess.run(["screencapture", "-x", "-t", "jpg", path],
+                               capture_output=True, text=True, timeout=10)
+            if r.returncode != 0 or not os.path.getsize(path):
+                return ("error: couldn't capture the screen — grant Screen "
+                        "Recording permission in System Settings.")
+            loc = vision.locate(path, thing)
+        except Exception as e:
+            return f"error: pointing failed: {e}"
+        finally:
+            try: os.unlink(path)
+            except Exception: pass
+        if loc is None:
+            return (f"couldn't find '{thing}' on the screen — describe it "
+                    "differently or tell the user you don't see it.")
+        x, y = loc
+        sink.emit({"type": "point", "x": round(x, 4), "y": round(y, 4),
+                   "label": thing})
+        return (f"pointing at '{thing}' now (marker shown on screen). "
+                "Continue narrating naturally.")
+
+    return Tool(
+        # Same privacy class as see_screen: it looks at the screen → CONFIRM.
+        spec=ToolSpec("point_screen", base_risk=Risk.CONFIRM),
+        description=("Show an on-screen marker pointing at something "
+                     "currently visible (a button, panel, diagram part) "
+                     "while you explain it. Use when teaching/guiding: "
+                     "'the export button', 'the equation on the left'."),
+        parameters={"type": "object", "properties": {
+            "thing": {"type": "string",
+                      "description": "what to point at, described visually"}},
+            "required": ["thing"]},
+        fn=point_screen,
+    )
+
+
 # ----------------------------- Shell -----------------------------
 def make_shell_tool(policy) -> Tool:
     def run_shell(command: str) -> str:
@@ -257,16 +301,18 @@ def make_shell_tool(policy) -> Tool:
     )
 
 
-def register_macos_tools(reg, cfg, resolve, policy):
+def register_macos_tools(reg, cfg, resolve, policy, sink=None):
     """Register macOS tools per config. No-op on non-Mac hosts."""
     if sys.platform != "darwin":
         return []
     t = cfg.section("agent", "tools")
     added = []
 
-    # Lazy vision model — only built if see_screen is enabled (it's ~2GB).
+    # Lazy vision model — only built if a screen tool needs it (~2GB pull).
     vision = None
-    if (t.get("see_screen", {}) or {}).get("enabled", False):
+    needs_vision = any((t.get(k, {}) or {}).get("enabled", False)
+                       for k in ("see_screen", "point_screen"))
+    if needs_vision:
         from .vision import VisionModel
         vis_cfg = cfg.section("agent", "vision")
         vision = VisionModel(
@@ -286,10 +332,11 @@ def register_macos_tools(reg, cfg, resolve, policy):
         "open_path": lambda: make_open_path_tool(resolve),
         "run_shell": lambda: make_shell_tool(policy),
         "see_screen": lambda: make_see_screen_tool(vision),
+        "point_screen": lambda: make_point_screen_tool(vision, sink),
     }
-    # shell + see_screen are opt-IN (default off): shell for safety, screen
-    # because it pulls a ~2GB vision model.
-    opt_in = {"run_shell", "see_screen"}
+    # Opt-IN (default off): shell for safety; screen tools pull a ~2GB
+    # vision model (point_screen additionally needs the UI overlay running).
+    opt_in = {"run_shell", "see_screen", "point_screen"}
     for key, build in builders.items():
         if on(key, default=(key not in opt_in)):
             tool = build()

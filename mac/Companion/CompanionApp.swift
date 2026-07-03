@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Combine
 
 @main
 struct CompanionApp: App {
@@ -17,6 +18,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var transcriptPanel: NSPanel?
     private let bridge = BridgeClient()
     private let core = CoreProcess()
+    private let pointer = PointerOverlay()
+    private var pointObserver: AnyCancellable?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Background agent — no Dock icon, no menu bar app; just the ring.
@@ -46,6 +49,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         core.start()
         connectWhenReady(0)
+
+        // A7: draw the on-screen pointer whenever the core sends one.
+        pointObserver = bridge.$pointRequest.sink { [weak self] req in
+            guard let self, let r = req else { return }
+            self.pointer.show(xFrac: r.x, yFrac: r.y, label: r.label)
+        }
     }
 
     /// Bottom-right, just right of the Dock area.
