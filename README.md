@@ -1,58 +1,86 @@
-# AI Companion — Stage A1 (voice loop)
+# MYRA — a voice-first AI companion for macOS  *(beta)*
 
-A voice-first AI companion, *Her*-inspired. This is the **portable core** —
-the platform-agnostic engine (dialogue · STT · LLM · TTS · memory). A thin
-macOS shell (Swift) lands on top later; the same core becomes a Linux OS later.
-See `AI-OS-Project-Blueprint.md` for the full plan and `CONTEXT.md` for how we
-got here.
+Inspired by the OS in *Her*: a buddy you **talk** to, that **remembers you**,
+holds a **natural full-duplex conversation**, and **gets real work done** on
+your Mac — locally, privately, with hard security guarantees.
 
-## What Stage A1 is
-A concurrent streaming voice loop you can actually talk to: it transcribes you,
-streams an LLM reply, and **starts speaking each sentence as soon as it's
-generated** — then **stops instantly if you start talking** (barge-in). It is
-deliberately built as a *swappable dialogue layer* so a true full-duplex
-speech-to-speech model (PersonaPlex/Moshi-class) drops in later with no rewrite.
+**What makes MYRA different** (the wedge): persistent relationship memory +
+full-duplex voice + agentic hands, in one presence. Not a chatbot with a mic
+— a companion that starts fresh each morning, remembers your cat's name from
+last month, interrupts gracefully, knows when you want silence, and can
+search the web, manage your Notes/Calendar, or point at your screen while
+she explains it.
 
-## Setup (Apple Silicon)
+## Install (Apple Silicon Mac)
+
 ```bash
-python -c "import platform; print(platform.processor())"   # expect 'arm'
-conda create -n companion python=3.11 -y && conda activate companion
-pip install -r requirements.txt
-python run.py
+git clone <this-repo> && cd ai-companion
+./setup.sh              # or ./setup.sh --models to pre-download everything
+.venv/bin/python run.py
 ```
-First run downloads the STT + LLM models (a few GB).
 
-## ⚠️ Use headphones
-There's no acoustic echo cancellation yet. With open speakers, the mic hears
-the AI's own voice and false-triggers barge-in. Headphones make A1 behave
-correctly. Real AEC is a later task.
+Modes: `--duplex` (interrupt her mid-sentence; headphones best) ·
+`--ui` (the floating ring, see [mac/README.md](mac/README.md)) · `--text`
+(keyboard). All behavior is config-driven: [config.yaml](config.yaml).
 
-## How it works
+## What she can do today
+
+- **Converse** — local LLM, ~1.5s turns (KV-cached), sentence-streamed voice,
+  spoken interruption (`--duplex`), silence understanding (checks in softly
+  or gives you space), mood that persists and colors her tone.
+- **Remember** — facts about you (guarded against mishears), semantic recall
+  of past conversations, fresh session starts with continuity on offer.
+- **Act** — web search, live stock quotes, read/write files (sandboxed),
+  Apple Notes / Reminders / Calendar, open apps, gated shell, screen
+  awareness + on-screen pointing (opt-in), any MCP server you add. Every
+  action passes a security cage: hard denylist on secrets/credentials,
+  confirm-before-harm by voice, tamper-evident audit log.
+- **Give feedback** — tell her "feedback: …" and it lands in
+  `~/.ai-companion/feedback.md`. Beta testers: please send that file back.
+
+## What's honest about this beta
+
+- **Voice tone is flat** (local Kokoro). Contextual prosody exists (ElevenLabs
+  optional: `export ELEVENLABS_API_KEY=…` + `tts.engine: elevenlabs` — only
+  the reply text leaves the device) but no open local model does it real-time
+  on M-series yet ([measurements](experiments/csm/README.md)).
+- **The 7B brain** occasionally slips into assistant-isms; guardrail nudges
+  catch most. A dedicated fine-tune is on the roadmap (the data flywheel for
+  it is already running).
+- **STT mishears names**; spelling it out ("M-A-N-A-N") corrects her durably.
+- Needs Xcode to run the ring UI today (DMG packaging is next).
+
+## The codebase in one look
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the full map. Short version:
+
 ```
-mic ─▶ VAD/endpointing ─▶ STT ─▶ LLM (stream) ─▶ sentence buffer ─▶ TTS ─▶ speaker
-                  ▲                                                   │
-                  └──────────── barge-in (user speaks) ──────────────┘
+run.py                 entrypoint (voice / duplex / text / --ui)
+config.yaml            ALL behavior + engine selection (no hardcoding)
+persona.md             her soul — principle-driven, never canned
+core/                  portable engine (knows nothing about macOS)
+  dialogue.py            conversation strategies + turn orchestration
+  engines.py             STT/LLM/TTS implementations (all swappable)
+  memory.py              SQLite memory: turns, facts, affect, vectors
+  affect.py              mood engine (valence/energy/… → tone + pace)
+  agent.py, tools.py     gated tool loop + native tools
+  security.py, audit.py  the cage: denylists, risk tiers, hash-chained log
+  macos_tools.py         AppleScript tools + screen awareness/pointing
+  mcp_client.py          Model Context Protocol client (ecosystem tools)
+  audio.py               mic, VAD, endpointing, echo cancellation
+  bridge.py              WebSocket event bridge to the UI
+mac/                   thin SwiftUI shell (the ring, transcript, pointer)
+tests/                 conversation regression battery (run on every change)
+experiments/           isolated model evaluations (Moshi, CSM) + findings
 ```
-Everything is config-driven (`config.yaml`) and selected via registries in
-`core/factory.py`. No model names or logic are hardcoded in the engine code.
 
-## Swap anything (the whole point)
-- **STT:** `faster_whisper` → add `parakeet_mlx` for faster streaming
-- **LLM:** `mlx` model string in `config.yaml` (hardware-adaptive in the product)
-- **TTS:** `mac_say` (zero-dep) → `kokoro`/`piper` → `chatterbox`/`orpheus`
-- **Dialogue:** `streaming_pipeline` → `full_duplex` (the frontier)
-Add a class implementing the matching interface in `core/interfaces.py`, register
-it in `core/factory.py`, point `config.yaml` at it. Done.
+Principles: **portable core + thin adapter** (the app becomes a Linux OS
+later by swapping the shell) · **everything swappable via config** ·
+**security absolute, privacy honest** · **MYRA is the orchestrator** — one
+soul, many specialist faculties.
 
-## The personality
-Edit `persona.md` — that's the buddy's soul. Principle-driven, never canned.
+## Roadmap
 
-## Tuning knobs (`config.yaml`)
-- `vad_energy_threshold` — raise if it triggers on noise, lower if it misses you
-- `silence_ms_to_end` — how long a pause ends your turn
-- LLM `model` / `max_tokens` — latency vs. quality
-- optimize **first-audio-out**, not total response time
-
-## Status / next
-A1 = this. Next: A1.5 better VAD (silero) + neural TTS (Kokoro) + AEC; then
-A2 real memory + vector recall (encrypted); then A3 MCP actions. See blueprint.
+Full plan: [AI-OS-Project-Blueprint.md](AI-OS-Project-Blueprint.md).
+Next: DMG packaging → beta cohort → expressive local voice (own fine-tune)
+→ steerable full-duplex Talker → "Show Me" screen teaching (A7, started).

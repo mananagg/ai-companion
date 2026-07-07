@@ -281,6 +281,30 @@ def make_list_dir_tool(resolve) -> Tool:
     )
 
 
+# ----------------------------- beta feedback -----------------------------
+def make_feedback_tool() -> Tool:
+    def record_feedback(text: str) -> str:
+        import os
+        import time as _time
+        path = os.path.expanduser("~/.ai-companion/feedback.md")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        stamp = _time.strftime("%Y-%m-%d %H:%M")
+        with open(path, "a") as f:
+            f.write(f"\n## {stamp}\n{(text or '').strip()}\n")
+        return "Feedback saved. Thank them warmly — this shapes what MYRA becomes."
+
+    return Tool(
+        spec=ToolSpec("record_feedback", base_risk=Risk.ALLOW),
+        description=("Save the user's beta feedback (a bug, a wish, praise, "
+                     "an annoyance). Use whenever they give feedback about "
+                     "you/MYRA — capture their words faithfully."),
+        parameters={"type": "object", "properties": {
+            "text": {"type": "string", "description": "their feedback, verbatim-ish"}},
+            "required": ["text"]},
+        fn=record_feedback,
+    )
+
+
 # ----------------------------- finance -----------------------------
 def make_stock_price_tool() -> Tool:
     def _quote(sym: str):
@@ -363,4 +387,7 @@ def build_registry(cfg, resolve=None) -> ToolRegistry:
     sp = t.get("stock_price", {}) or {}
     if sp.get("enabled", True):
         reg.register(make_stock_price_tool())
+    fb = t.get("record_feedback", {}) or {}
+    if fb.get("enabled", True):
+        reg.register(make_feedback_tool())
     return reg

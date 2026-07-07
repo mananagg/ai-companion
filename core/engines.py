@@ -599,6 +599,79 @@ class KokoroTTS(TTSEngine):
         return resample_poly(samples, up, down).astype(np.float32)
 
 
+class ElevenLabsTTS(TTSEngine):
+    """Optional cloud Talker (beta): expressive, context-aware prosody that
+    no open local model can deliver in real time on M-series today (measured:
+    CSM-1B RTF 4.2, Chatterbox 2.4-3 — see experiments/csm/README.md).
+
+    PRIVACY (blueprint §8.8, honest disclosure): ONLY the reply text MYRA is
+    about to speak is sent to ElevenLabs for synthesis. Conversation history,
+    memory, and the user's voice never leave the device. Enabled only when
+    ELEVENLABS_API_KEY is set AND tts.engine: elevenlabs — off by default.
+    """
+
+    def __init__(self, cfg, aec=None):
+        import os as _os
+        e = cfg.section("tts", "elevenlabs")
+        self.api_key = _os.environ.get("ELEVENLABS_API_KEY", "")
+        if not self.api_key:
+            raise RuntimeError(
+                "tts.engine is 'elevenlabs' but ELEVENLABS_API_KEY is not "
+                "set. Export it, or switch tts.engine back to kokoro.")
+        self.voice_id = e.get("voice_id", "EXAVITQu4vr4xnSDxMaL")  # 'Sarah'
+        self.model_id = e.get("model", "eleven_flash_v2_5")        # low latency
+        self.output_device = resolve_device(e.get("output_device", ""), "output")
+        print(f"[ audio out: {describe_device(self.output_device, 'output')} "
+              f"(elevenlabs voice={self.voice_id[:8]}…) ]")
+        self.aec = aec
+
+    def synth(self, text: str, speed: float = None):
+        import io
+        import requests
+        import soundfile as sf
+        text = (text or "").strip()
+        if not text:
+            return None
+        try:
+            r = requests.post(
+                f"https://api.elevenlabs.io/v1/text-to-speech/{self.voice_id}",
+                headers={"xi-api-key": self.api_key},
+                json={"text": text, "model_id": self.model_id,
+                      "output_format": "pcm_24000"},
+                params={"output_format": "pcm_24000"},
+                timeout=20)
+            r.raise_for_status()
+            samples = np.frombuffer(r.content, dtype=np.int16).astype(np.float32) / 32768.0
+            return (samples, 24000) if len(samples) else None
+        except Exception as e:
+            print(f"[ tts: elevenlabs failed ({e}) ]")
+            return None
+
+    # Reuse Kokoro's playback path behaviourally: play + barge-in + AEC ref.
+    def play_audio(self, audio, barge_in: threading.Event) -> None:
+        samples, sr = audio
+        if self.aec is not None:
+            try:
+                from scipy.signal import resample_poly
+                from math import gcd
+                g = gcd(sr, self.aec.sample_rate)
+                ref = resample_poly(samples, self.aec.sample_rate // g, sr // g)
+                self.aec.feed_reference(ref.astype(np.float32))
+            except Exception:
+                pass
+        sd.play(samples, sr, device=self.output_device)
+        duration = len(samples) / float(sr)
+        start = time.time()
+        while time.time() - start < duration:
+            if barge_in.is_set():
+                sd.stop()
+                if self.aec is not None:
+                    self.aec.reset()
+                return
+            time.sleep(0.03)
+        sd.wait()
+
+
 # ----------------------------- Memory -----------------------------
 class SimpleMemory(Memory):
     """Plaintext JSON conversation log. Stage A2 replaces this with an

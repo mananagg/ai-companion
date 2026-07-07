@@ -66,6 +66,15 @@ tts:
       mhm: uh-huh
       mmm: um
       mm: um
+  # OPTIONAL cloud Talker (beta): expressive contextual prosody no local
+  # model can do in real time on M-series yet (measured: experiments/csm/).
+  # Honest disclosure: ONLY the reply text is sent for synthesis — history,
+  # memory, and your voice never leave the device. Requires
+  # ELEVENLABS_API_KEY env var + tts.engine: elevenlabs.
+  elevenlabs:
+    voice_id: EXAVITQu4vr4xnSDxMaL   # 'Sarah'; browse elevenlabs.io/voices
+    model: eleven_flash_v2_5         # lowest-latency tier
+    output_device: ""
   mac_say:
     voice: Samantha              # robotic but zero-dep; flip back if Kokoro breaks
     rate: 190
