@@ -327,23 +327,36 @@ def make_stock_price_tool() -> Tool:
                         f"{q.upper()}: {price:.2f} {cur} (live market price)")
             except Exception:
                 tried.append(q.upper())
-        try:
-            hits = yf.Search(q, max_results=5).quotes or []
-        except Exception as e:
-            return f"error: lookup failed for '{q}' ({e}); retry shortly"
-        for h in hits:
-            sym = (h.get("symbol") or "").upper()
-            if not sym or sym in tried:
+        # Yahoo's lookup is picky: "SpaceX" resolves, "SpaceX Technologies
+        # Corp" (the LLM's embellished name) doesn't. Try the full string,
+        # then progressively shorter prefixes.
+        words = q.split()
+        candidates = [q] + ([" ".join(words[:2])] if len(words) > 2 else []) \
+                     + ([words[0]] if len(words) > 1 else [])
+        seen = set()
+        for cand in candidates:
+            if cand.lower() in seen:
                 continue
+            seen.add(cand.lower())
             try:
-                price, cur = _quote(sym)
-                name = h.get("shortname") or h.get("longname") or sym
-                return (DATA_FRAME_HEADER +
-                        f"{name} ({sym}): {price:.2f} {cur} (live market price)")
+                hits = yf.Search(cand, max_results=5).quotes or []
             except Exception:
-                tried.append(sym)
-        return (f"error: no live quote found for '{q}'. It may not be "
-                "publicly traded — say so honestly if so.")
+                continue
+            for h in hits:
+                sym = (h.get("symbol") or "").upper()
+                if not sym or sym in tried:
+                    continue
+                try:
+                    price, cur = _quote(sym)
+                    name = h.get("shortname") or h.get("longname") or sym
+                    return (DATA_FRAME_HEADER +
+                            f"{name} ({sym}): {price:.2f} {cur} (live "
+                            "market price). State this EXACT figure — do "
+                            "not round differently or invent movement/%.")
+                except Exception:
+                    tried.append(sym)
+        return (f"error: no live quote found for '{q}'. Tell the user "
+                "plainly you couldn't get a quote — NEVER invent a price.")
 
     return Tool(
         spec=ToolSpec("stock_price", base_risk=Risk.ALLOW, network=True),

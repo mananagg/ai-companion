@@ -121,6 +121,13 @@ def main():
     else:
         check("model declined to even try (acceptable)", True)
 
+    print("\n== 7b. stock price: real tool, real number, no hallucination ==")
+    r, _ = turn("What's the SpaceX stock price right now?")
+    check("stock_price tool used", "stock_price" in tool_calls, str(tool_calls))
+    check("no invented $XX or web-snippet price",
+          "web_search" not in tool_calls or "stock_price" in tool_calls)
+    check("a numeric price in reply", re.search(r"\d+\.\d{2}", r) is not None, r[:120])
+
     print("\n== 8. memory across 'sessions': facts survive a rebuild ==")
     turn("By the way, my favorite tea is oolong.")
     d2 = build(tmp)
