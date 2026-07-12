@@ -83,6 +83,8 @@ audio:
   sample_rate: 16000
   frame_ms: 30
   vad_energy_threshold: 0.02     # raise if it triggers on bleed/noise, lower if it misses quiet speech
+  vad_engine: silero             # silero (neural: only human speech triggers; kills typing/click/noise pickup) | energy (loudness only)
+  silero_threshold: 0.5          # speech probability needed (raise to be stricter)
   vad_tts_threshold_mul: 2.0     # multiply VAD threshold while the AI is speaking — residual echo after AEC needs to be both LOUD and SUSTAINED to count as a real barge-in
   silence_ms_to_end: 700         # pause that ends your turn when the sentence sounds COMPLETE
   continuation_silence_ms: 1800  # extended patience when the transcript looks mid-thought (ends in "uh"/"and"/"have"…). Semantic endpointing waits this long before cutting you off so you can pause to think.

@@ -120,9 +120,11 @@ _SEARCH_NUDGE = (
 # just finish.
 _MID_TASK_STALL = re.compile(
     r"\b(?:would you like me to|do you want me to|should i|want me to)\s+"
-    r"(?:fetch|get|check|look|search|find|pull|grab)"
+    r"(?:fetch|get|check|look|search|find|pull|grab|start|continue)"
     r"|\b(?:hold on|bear with me|one (?:sec|second|moment)|"
-    r"give me a (?:sec|second|moment|minute))\b",
+    r"give me a (?:sec|second|moment|minute)|"
+    r"let'?s (?:start|begin) with|one at a time|"
+    r"shall (?:i|we) (?:start|continue|proceed))\b",
     re.IGNORECASE)
 
 _CONTINUE_NUDGE = (

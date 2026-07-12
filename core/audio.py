@@ -135,6 +135,41 @@ def describe_device(index, kind: str) -> str:
     return sd.query_devices(index)["name"]
 
 
+class SileroGate:
+    """Neural speech gate (Silero VAD, ~0.9ms/chunk on CPU). The energy VAD
+    accepts ANY loud sound — keyboard clatter, clicks, speaker echo — which
+    is exactly the 'recording random sounds' failure on open speakers.
+    Silero only fires on human speech. Used as a second gate on top of the
+    cheap energy prefilter; keeps a small rolling buffer because Silero
+    wants exactly 512 samples @16kHz per call (our frames are 480)."""
+
+    def __init__(self, threshold: float = 0.5):
+        import torch  # via sentence-transformers; no new heavy dep
+        from silero_vad import load_silero_vad
+        self._torch = torch
+        self._model = load_silero_vad()
+        self.threshold = threshold
+        self._buf = np.zeros(0, dtype=np.float32)
+        self._last_prob = 0.0
+
+    def is_speech(self, frame: np.ndarray) -> bool:
+        self._buf = np.concatenate([self._buf, frame.astype(np.float32)])
+        while len(self._buf) >= 512:
+            chunk, self._buf = self._buf[:512], self._buf[512:]
+            with self._torch.no_grad():
+                self._last_prob = float(
+                    self._model(self._torch.from_numpy(chunk), 16000))
+        return self._last_prob >= self.threshold
+
+    def reset(self):
+        self._buf = np.zeros(0, dtype=np.float32)
+        self._last_prob = 0.0
+        try:
+            self._model.reset_states()
+        except Exception:
+            pass
+
+
 class Microphone:
     def __init__(self, cfg, aec: "EchoCanceller | None" = None):
         a = cfg.section("audio")
@@ -168,6 +203,17 @@ class Microphone:
         # the energy gate looks at it — so the AI's own voice through the
         # speakers doesn't trip the VAD as 'user speaking'.
         self.aec = aec
+        # Neural speech gate (default on): energy prefilters by loudness,
+        # Silero confirms it's a human VOICE — kills typing/clicks/ambient
+        # noise being 'heard' as speech. Graceful fallback to energy-only.
+        self.silero = None
+        if a.get("vad_engine", "silero") == "silero":
+            try:
+                self.silero = SileroGate(
+                    threshold=float(a.get("silero_threshold", 0.5)))
+                print("[ vad : silero neural gate active ]")
+            except Exception as e:
+                print(f"[ vad : silero unavailable ({e}) — energy-only ]")
 
         self._frames = collections.deque(maxlen=200)  # rolling recent frames
         self._lock = threading.Lock()
@@ -214,6 +260,8 @@ class Microphone:
                 self._frames.clear()
             self._user_speaking.clear()
             self._loud_run = 0
+            if self.silero is not None:
+                self.silero.reset()   # don't carry speech-probability across turns
         if self.aec is not None:
             self.aec.reset()  # drop any leftover reference frames between turns
         self._suppress_input.clear()
@@ -245,7 +293,13 @@ class Microphone:
         threshold = self.energy_threshold
         if self._tts_active.is_set():
             threshold *= self.tts_threshold_mul
-        return rms > threshold
+        if rms <= threshold:
+            return False
+        # Loud enough — but is it a human VOICE? (Silero must stay updated
+        # every loud frame, so call it after the cheap energy gate passes.)
+        if self.silero is not None:
+            return self.silero.is_speech(frame)
+        return True
 
     def tts_started(self) -> None:
         """Tell the mic the AI is about to speak. Raises the VAD threshold so

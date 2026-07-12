@@ -610,14 +610,39 @@ class ElevenLabsTTS(TTSEngine):
     ELEVENLABS_API_KEY is set AND tts.engine: elevenlabs — off by default.
     """
 
-    def __init__(self, cfg, aec=None):
+    @staticmethod
+    def _load_key() -> str:
+        """Key lookup: env var, then macOS Keychain (service
+        'myra-elevenlabs'). Keychain is the recommended home — secrets never
+        live in config/prompts (blueprint §8.7), and it works when the Swift
+        app spawns the core (which doesn't inherit your shell exports).
+        Store once with:
+          security add-generic-password -s myra-elevenlabs -a myra -w '<KEY>'
+        """
         import os as _os
+        key = _os.environ.get("ELEVENLABS_API_KEY", "")
+        if key:
+            return key
+        try:
+            r = subprocess.run(
+                ["security", "find-generic-password", "-s",
+                 "myra-elevenlabs", "-w"],
+                capture_output=True, text=True, timeout=5)
+            if r.returncode == 0:
+                return r.stdout.strip()
+        except Exception:
+            pass
+        return ""
+
+    def __init__(self, cfg, aec=None):
         e = cfg.section("tts", "elevenlabs")
-        self.api_key = _os.environ.get("ELEVENLABS_API_KEY", "")
+        self.api_key = self._load_key()
         if not self.api_key:
             raise RuntimeError(
-                "tts.engine is 'elevenlabs' but ELEVENLABS_API_KEY is not "
-                "set. Export it, or switch tts.engine back to kokoro.")
+                "tts.engine is 'elevenlabs' but no API key found. Either "
+                "run:  security add-generic-password -s myra-elevenlabs "
+                "-a myra -w '<YOUR_KEY>'  (recommended), or export "
+                "ELEVENLABS_API_KEY. Or switch tts.engine back to kokoro.")
         self.voice_id = e.get("voice_id", "EXAVITQu4vr4xnSDxMaL")  # 'Sarah'
         self.model_id = e.get("model", "eleven_flash_v2_5")        # low latency
         self.output_device = resolve_device(e.get("output_device", ""), "output")
