@@ -667,7 +667,16 @@ class ElevenLabsTTS(TTSEngine):
                 timeout=20)
             r.raise_for_status()
             samples = np.frombuffer(r.content, dtype=np.int16).astype(np.float32) / 32768.0
-            return (samples, 24000) if len(samples) else None
+            if not len(samples):
+                return None
+            # 8ms edge fades: per-sentence clips through repeated sd.play
+            # calls click/crackle at the boundaries on built-in speakers.
+            n = min(192, len(samples) // 4)
+            if n > 0:
+                ramp = np.linspace(0.0, 1.0, n, dtype=np.float32)
+                samples[:n] *= ramp
+                samples[-n:] *= ramp[::-1]
+            return (samples, 24000)
         except Exception as e:
             print(f"[ tts: elevenlabs failed ({e}) ]")
             return None
@@ -684,7 +693,9 @@ class ElevenLabsTTS(TTSEngine):
                 self.aec.feed_reference(ref.astype(np.float32))
             except Exception:
                 pass
-        sd.play(samples, sr, device=self.output_device)
+        # latency='high': bigger CoreAudio buffer — stops underrun crackle
+        # on built-in speakers at the cost of ~20ms start delay.
+        sd.play(samples, sr, device=self.output_device, latency="high")
         duration = len(samples) / float(sr)
         start = time.time()
         while time.time() - start < duration:

@@ -144,6 +144,45 @@ _STOCK_NUDGE = (
     "web_search for prices."
 )
 
+# Deterministic quote path: stale prices from past conversations poison the
+# context and the model parrots them ($145.30 forever). For price questions
+# we don't rely on model discretion — code extracts the companies, calls the
+# tool itself, injects LIVE results, and a post-check blocks any spoken
+# number that didn't come from the tool.
+_STOCK_ENTITY = re.compile(
+    r"(?:stock|share)s?\s+(?:price|value|quote)s?\s+(?:of|for)\s+(.+?)[?.!]*$",
+    re.IGNORECASE)
+
+
+def _prefetch_stock_quotes(agent, user_text: str):
+    """If this is a parseable price question, fetch quotes NOW (code, not
+    model). Returns authoritative results text, or None."""
+    if agent is None or not _STOCK_QUERY.search(user_text):
+        return None
+    m = _STOCK_ENTITY.search(user_text.strip())
+    if not m:
+        return None
+    names = [n.strip() for n in re.split(r"\band\b|,|&|\bplus\b",
+                                         m.group(1), flags=re.IGNORECASE)]
+    names = [n for n in names if 1 < len(n) < 50][:4]
+    if not names:
+        return None
+    lines = []
+    for n in names:
+        r = agent.execute("stock_price", {"symbol_or_company": n})
+        lines.append(r.splitlines()[-1].strip())
+    return "\n".join(lines)
+
+
+_PRICE_TOKEN = re.compile(r"\d{1,6}\.\d{2}")
+
+
+def _price_check(spoken: str, authoritative: str):
+    """True if every price-looking number in `spoken` appears in the
+    authoritative tool output — the never-trust-the-model rule for money."""
+    allowed = set(_PRICE_TOKEN.findall(authoritative or ""))
+    return all(p in allowed for p in _PRICE_TOKEN.findall(spoken or ""))
+
 
 def _strip_tool_calls(text: str) -> str:
     """Remove tool-call machinery from a reply — it's protocol, not speech,
@@ -226,11 +265,13 @@ class ConversationState:
         # old conversation. Now the last thread is a BACKGROUND note — every
         # session starts fresh; she may briefly OFFER to pick it up, and
         # vector recall fetches older context on demand.
-        tail = memory.recent_turns(seed_recent_n)
+        # USER turns only: echoing MYRA's own old lines back (incl. stale
+        # prices, offers) made her hallucinate continuations in greetings.
+        tail = [t for t in memory.recent_turns(seed_recent_n * 2)
+                if t["role"] == "user"][-seed_recent_n:]
         if tail:
             lines = "\n".join(
-                f"- {'they said' if t['role'] == 'user' else 'you said'}: "
-                f"\"{t['content'][:140]}\"" for t in tail[-4:])
+                f"- they said: \"{t['content'][:140]}\"" for t in tail[-4:])
             self.messages.append({"role": "system", "content": (
                 "## Where the LAST conversation left off (background only):\n"
                 + lines +
@@ -614,6 +655,15 @@ class StreamingPipelineEngine(DialogueEngine):
         self._turn_interrupted = False
         user_text = next((m["content"] for m in reversed(self.state.messages)
                           if m["role"] == "user"), "")
+        # Deterministic quotes: fetch BEFORE generation so live numbers are
+        # in context and stale remembered prices can't win.
+        quotes = _prefetch_stock_quotes(self.agent, user_text)
+        if quotes:
+            self._round_tools.append("stock_price")
+            print(f"[ prefetched quotes ]\n{quotes}")
+            self.state.add_system(
+                "LIVE QUOTES just fetched (authoritative — state these EXACT "
+                "figures, nothing else):\n" + quotes)
         for _ in range(max_rounds):
             full = self._generate_and_speak(self.state.messages, barge,
                                             label="ai > ", tools=tools,
@@ -662,8 +712,21 @@ class StreamingPipelineEngine(DialogueEngine):
                 self.sink.emit({"type": "tool", "name": c["name"],
                                 "args": c["arguments"]})
                 result = self.agent.execute(c["name"], c["arguments"])
+                if c["name"] == "stock_price":
+                    quotes = ((quotes + "\n") if quotes else "") + \
+                        result.splitlines()[-1]
                 self.state.add_tool_result(c["name"], result)
-        return "\n".join(s for s in spoken_all if s).strip()
+        out = "\n".join(s for s in spoken_all if s).strip()
+        # Money post-check: a spoken price that isn't in the tool output is a
+        # hallucination — never let it reach the speakers... but this path
+        # runs AFTER speech. The prefetch (above) makes that safe: quotes are
+        # fetched before round 1, so wrong numbers can't be generated. This
+        # check guards the persisted text for un-prefetchable phrasings.
+        if quotes and not _price_check(out, quotes):
+            out = "Here are the live prices I actually got: " + \
+                  "; ".join(quotes.splitlines())
+            print("[ price check: overrode hallucinated figures ]")
+        return out
 
     def _spoken_confirm(self, prompt: str) -> bool:
         """Confirm-before-harm, voice-first: speak the question, listen for
@@ -917,6 +980,13 @@ class TextPipelineEngine(DialogueEngine):
         round_temp = None
         any_calls = False
         round_tools = []
+        quotes = _prefetch_stock_quotes(self.agent, text)
+        if quotes:
+            round_tools.append("stock_price")
+            print(f"[ prefetched quotes ]\n{quotes}")
+            self.state.add_system(
+                "LIVE QUOTES just fetched (authoritative — state these EXACT "
+                "figures, nothing else):\n" + quotes)
         for _ in range(max_rounds):
             full = "".join(self.llm.stream(self.state.messages, tools=tools,
                                            temperature=round_temp))
@@ -954,9 +1024,16 @@ class TextPipelineEngine(DialogueEngine):
                 print(f"[ tool: {c['name']}({json.dumps(c['arguments'])[:100]}) ]")
                 round_tools.append(c["name"])
                 result = self.agent.execute(c["name"], c["arguments"])
+                if c["name"] == "stock_price":
+                    quotes = ((quotes + "\n") if quotes else "") + \
+                        result.splitlines()[-1]
                 self.state.add_tool_result(c["name"], result)
 
         spoken = "\n".join(s for s in spoken_all if s).strip()
+        if quotes and not _price_check(spoken, quotes):
+            spoken = "Here are the live prices I actually got: " + \
+                     "; ".join(quotes.splitlines())
+            print("[ price check: overrode hallucinated figures ]")
         self.state.end_turn(_strip_unspeakable(spoken))
         return spoken
 

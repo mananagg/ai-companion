@@ -45,7 +45,7 @@ llm:
     prompt_cache: true
 
 tts:
-  engine: kokoro                 # mac_say (zero-dep fallback) | kokoro (A1.5 neural) | chatterbox (future)
+  engine: elevenlabs                 # mac_say (zero-dep fallback) | kokoro (A1.5 neural) | chatterbox (future)
   kokoro:
     # Kokoro-82M ONNX. Voices: af_heart (A, the Her swap) | af_bella | af_nicole | bf_emma (UK) | ...
     # Full list: https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md
