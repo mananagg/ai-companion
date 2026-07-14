@@ -281,6 +281,67 @@ def make_list_dir_tool(resolve) -> Tool:
     )
 
 
+# ----------------------------- news -----------------------------
+def make_news_tool(max_items: int = 8) -> Tool:
+    def _via_ddgs(topic: str):
+        from ddgs import DDGS
+        items = list(DDGS().news(topic, max_results=max_items)) or []
+        out = []
+        for it in items:
+            t = (it.get("title") or "").strip()
+            src = (it.get("source") or "").strip()
+            body = (it.get("body") or "").strip()[:160]
+            if t:
+                out.append(f"• {t} — {src}. {body}")
+        return out
+
+    def _via_google_rss():
+        # Keyless fallback: Google News top-stories RSS.
+        import requests
+        import xml.etree.ElementTree as ET
+        r = requests.get(
+            "https://news.google.com/rss?hl=en-US&gl=US&ceid=US:en",
+            timeout=10, headers={"User-Agent": "myra/0.1"})
+        r.raise_for_status()
+        root = ET.fromstring(r.content)
+        out = []
+        for item in root.iter("item"):
+            t = (item.findtext("title") or "").strip()
+            if t:
+                out.append(f"• {t}")
+            if len(out) >= max_items:
+                break
+        return out
+
+    def get_news(topic: str = "top stories US") -> str:
+        headlines = []
+        try:
+            headlines = _via_ddgs(topic or "top stories US")
+        except Exception as e:
+            print(f"[ get_news ddgs failed: {e} ]")
+        if not headlines:
+            try:
+                headlines = _via_google_rss()
+            except Exception as e:
+                return (f"news lookup failed ({e}). Say so plainly and "
+                        "offer to retry — never invent headlines.")
+        return (DATA_FRAME_HEADER + "\n".join(headlines) +
+                "\n(Summarize the actual STORIES conversationally — never "
+                "just list news-site names, never read URLs.)")
+
+    return Tool(
+        spec=ToolSpec("get_news", base_risk=Risk.ALLOW, network=True),
+        description=("Get ACTUAL current news headlines for a topic or "
+                     "region ('top stories US', 'tech news', 'India "
+                     "elections'). ALWAYS use this for news — web_search "
+                     "returns site descriptions, not headlines."),
+        parameters={"type": "object", "properties": {
+            "topic": {"type": "string", "description": "topic/region"}},
+        },
+        fn=get_news,
+    )
+
+
 # ----------------------------- beta feedback -----------------------------
 def make_feedback_tool() -> Tool:
     def record_feedback(text: str) -> str:
@@ -403,4 +464,7 @@ def build_registry(cfg, resolve=None) -> ToolRegistry:
     fb = t.get("record_feedback", {}) or {}
     if fb.get("enabled", True):
         reg.register(make_feedback_tool())
+    nw = t.get("get_news", {}) or {}
+    if nw.get("enabled", True):
+        reg.register(make_news_tool(int(nw.get("max_items", 8))))
     return reg

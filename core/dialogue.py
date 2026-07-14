@@ -176,6 +176,23 @@ def _prefetch_stock_quotes(agent, user_text: str):
 
 _PRICE_TOKEN = re.compile(r"\d{1,6}\.\d{2}")
 
+# News intent → deterministic prefetch of REAL headlines (web_search returns
+# site descriptions — "CNN provides breaking news" — which the model then
+# narrates as if it were news).
+_NEWS_QUERY = re.compile(r"\b(news|headlines?)\b", re.IGNORECASE)
+
+
+def _prefetch_news(agent, user_text: str):
+    if agent is None or not _NEWS_QUERY.search(user_text):
+        return None
+    if agent.registry.get("get_news") is None:
+        return None
+    # Use the user's own words as the topic (minus the ask-verbiage).
+    topic = re.sub(r"^.*?(?:news|headlines?)\s*(?:from|about|on|in|of)?\s*",
+                   "", user_text, flags=re.IGNORECASE).strip(" ?.!") or \
+            "top stories US"
+    return agent.execute("get_news", {"topic": topic})
+
 
 def _price_check(spoken: str, authoritative: str):
     """True if every price-looking number in `spoken` appears in the
@@ -664,6 +681,14 @@ class StreamingPipelineEngine(DialogueEngine):
             self.state.add_system(
                 "LIVE QUOTES just fetched (authoritative — state these EXACT "
                 "figures, nothing else):\n" + quotes)
+        news = _prefetch_news(self.agent, user_text)
+        if news:
+            self._round_tools.append("get_news")
+            print("[ prefetched headlines ]")
+            self.state.add_system(
+                "LIVE HEADLINES just fetched (authoritative — summarize "
+                "these actual stories, 3-4 of them, conversationally):\n"
+                + news)
         for _ in range(max_rounds):
             full = self._generate_and_speak(self.state.messages, barge,
                                             label="ai > ", tools=tools,
@@ -987,6 +1012,14 @@ class TextPipelineEngine(DialogueEngine):
             self.state.add_system(
                 "LIVE QUOTES just fetched (authoritative — state these EXACT "
                 "figures, nothing else):\n" + quotes)
+        news = _prefetch_news(self.agent, text)
+        if news:
+            round_tools.append("get_news")
+            print("[ prefetched headlines ]")
+            self.state.add_system(
+                "LIVE HEADLINES just fetched (authoritative — summarize "
+                "these actual stories, 3-4 of them, conversationally):\n"
+                + news)
         for _ in range(max_rounds):
             full = "".join(self.llm.stream(self.state.messages, tools=tools,
                                            temperature=round_temp))
