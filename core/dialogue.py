@@ -78,6 +78,13 @@ def _strip_unspeakable(text: str) -> str:
 
 
 _TOOL_CALL_BLOCK = re.compile(r"<tool_call>.*?(?:</tool_call>|$)", re.DOTALL)
+# Bare tool-call JSON (no tags — the parser executes these too) and the
+# orphaned snake_case tool name left beside it must never be SPOKEN.
+_BARE_CALL_TEXT = re.compile(
+    r'(?:\b[a-z]+(?:_[a-z]+)+\s*)?'
+    r'\{\s*"name"\s*:\s*"[\w\-.]+"\s*,\s*"arguments"\s*:\s*\{.*?\}\s*\}'
+    r'|(?:\b[a-z]+(?:_[a-z]+)+\s*\{[^{}]*\})',
+    re.DOTALL)
 
 # "Mhm, let me look that up." …and then nothing. The model regularly promises
 # an action and ends its turn without calling any tool. When a reply matches
@@ -202,9 +209,12 @@ def _price_check(spoken: str, authoritative: str):
 
 
 def _strip_tool_calls(text: str) -> str:
-    """Remove tool-call machinery from a reply — it's protocol, not speech,
-    and must never reach TTS or conversational memory."""
-    return _TOOL_CALL_BLOCK.sub("", text or "").strip()
+    """Remove tool-call machinery from a reply — tagged blocks AND bare
+    JSON calls — it's protocol, not speech, and must never reach TTS or
+    conversational memory."""
+    text = _TOOL_CALL_BLOCK.sub("", text or "")
+    text = _BARE_CALL_TEXT.sub("", text)
+    return text.strip()
 
 
 # Words that, when an utterance ENDS on them, signal the user is mid-thought
@@ -664,7 +674,7 @@ class StreamingPipelineEngine(DialogueEngine):
         spoken_all = []
         max_rounds = self.agent.max_rounds if self.agent else 1
 
-        nudged = False
+        nudged = 0
         round_temp = None
         any_calls = False
         self._round_tools = []
@@ -707,7 +717,7 @@ class StreamingPipelineEngine(DialogueEngine):
                 # the model promised an action, or the user explicitly asked
                 # for one and the whole turn fired nothing.
                 nudge = None
-                if self.agent and not nudged:
+                if self.agent and nudged < 2:
                     spoken_txt = _strip_tool_calls(full)
                     searched = any(c in ("web_search", "fetch_page")
                                    for c in self._round_tools)
@@ -724,7 +734,7 @@ class StreamingPipelineEngine(DialogueEngine):
                           and _USER_ACTION_REQUEST.search(user_text)):
                         nudge = _ACTION_NUDGE
                 if nudge:
-                    nudged = True
+                    nudged += 1
                     round_temp = 0.2   # near-greedy: protocol, not personality
                     print("[ nudge: action requested, no tool call ]")
                     self.state.add_system(nudge)
@@ -1001,7 +1011,7 @@ class TextPipelineEngine(DialogueEngine):
         tools = self.agent.llm_schemas() if self.agent else None
         max_rounds = self.agent.max_rounds if self.agent else 1
         spoken_all = []
-        nudged = False
+        nudged = 0
         round_temp = None
         any_calls = False
         round_tools = []
@@ -1029,7 +1039,7 @@ class TextPipelineEngine(DialogueEngine):
             calls = parse_tool_calls(full) if self.agent else []
             if not calls:
                 nudge = None
-                if self.agent and not nudged:
+                if self.agent and nudged < 2:
                     spoken_txt = _strip_tool_calls(full)
                     searched = any(c in ("web_search", "fetch_page")
                                    for c in round_tools)
@@ -1046,7 +1056,7 @@ class TextPipelineEngine(DialogueEngine):
                           and _USER_ACTION_REQUEST.search(text)):
                         nudge = _ACTION_NUDGE
                 if nudge:
-                    nudged = True
+                    nudged += 1
                     round_temp = 0.2   # near-greedy: protocol, not personality
                     print("[ nudge: action requested, no tool call ]")
                     self.state.add_system(nudge)
