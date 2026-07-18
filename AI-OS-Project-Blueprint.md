@@ -336,6 +336,36 @@ Per the product call: privacy is something we provide as well as we reasonably c
 - **When a feature needs the cloud** (web search, heavier reasoning), that's fine — ship it. Be **honest** about what goes off-device (clear, plain-language disclosure), but don't cripple capability to chase zero-telemetry.
 - **The hard line stays on the security side, not the privacy side.** "Best-effort privacy" never means "loose with security." We can be light on data-minimization purism; we are never light on protecting the user from attackers, leaks, or runaway actions.
 
+### 8.8b Manan's product plan (notebook, July 2026) — status mapping
+Transcribed so it lives with the code. ✅ built · 🟡 partial · ⬜ todo
+
+**Architecture:** MYRA orchestrates; each niche task gets its own agent;
+main interaction is audio (keyboard optional); option to CREATE agents on
+demand. → matches the orchestrator design (§8.0). Agent-creation-on-demand
+is ⬜ (a "spawn agent" capability for long-running niche tasks).
+
+**Tasks:** audio ✅ · browse internet + act 🟡 (search/fetch ✅; browser
+takeover/booking ⬜ — needs browser-automation agent) · common tasks 🟡
+(notes/files ✅; email send ⬜) · news ✅ (deterministic) · weather ⬜ (same
+prefetch pattern) · reminders ✅ / alarms ⬜ · analyze→report ⬜ (first
+long-running agent candidate) · coding ⬜ (future) · stocks watcher 🟡
+(quotes ✅; proactive watching ⬜) · social media / marketing / business
+agents ⬜ (post-beta).
+
+**Features:** persistent memory ✅ · full duplex 🟡 (FD-1; S2S Talker is
+the frontier) · lossless transcription 🟡 (whisper-large; names imperfect)
+· emotional depth 🟡 (affect engine ✅ + ElevenLabs ✅; GPT-Realtime opt ⬜)
+· personality adapts per user + user-editable ✅ (persona.md + affect +
+facts) · natural voice translation ⬜ · screen control 🟡 (see/point ✅;
+control ⬜ — the observed weakness of "Claude with an audio wrapper"
+competitors: screen takeover crashes; our gated-agent design is the answer).
+
+**LOOPS WHERE? (his margin question)** — three, by tier:
+1. Memory loop (LIVE): facts/affect/recall per conversation.
+2. Data flywheel (LIVE): hash-chained transcripts + feedback.md = training set.
+3. Training loop (READY, needs cloud key): tester-agent plays users → judge
+   writes SFT/DPO pairs → nightly LoRA → battery-gated deploy.
+
 ### 8.9 Stage A6 — Beta & traction
 - **Goal:** real users playing with it, feedback loop running, while the portable core quietly matures toward the eventual OS.
 - **Requirements:** small private beta → public; lightweight telemetry (opt-in, honest) for crash/latency, not surveillance; tight iteration on the *Her* feel.
