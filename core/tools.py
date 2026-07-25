@@ -281,6 +281,37 @@ def make_list_dir_tool(resolve) -> Tool:
     )
 
 
+# ----------------------------- background jobs -----------------------------
+def make_job_tools(jobs) -> list:
+    def start_job(task: str) -> str:
+        return jobs.start(task)
+
+    def job_status() -> str:
+        return DATA_FRAME_HEADER + jobs.status()
+
+    return [
+        Tool(
+            spec=ToolSpec("start_job", base_risk=Risk.ALLOW),
+            description=("Start a BACKGROUND task that keeps working while "
+                         "the conversation continues — research, analysis, "
+                         "'write me a report on X'. The deliverable is saved "
+                         "to the workspace and you announce when it's done. "
+                         "Use for anything that takes more than one lookup."),
+            parameters={"type": "object", "properties": {
+                "task": {"type": "string",
+                         "description": "the full task, self-contained"}},
+                "required": ["task"]},
+            fn=start_job,
+        ),
+        Tool(
+            spec=ToolSpec("job_status", base_risk=Risk.ALLOW),
+            description="Check progress of background tasks.",
+            parameters={"type": "object", "properties": {}},
+            fn=job_status,
+        ),
+    ]
+
+
 # ----------------------------- news -----------------------------
 def make_news_tool(max_items: int = 8) -> Tool:
     def _via_ddgs(topic: str):

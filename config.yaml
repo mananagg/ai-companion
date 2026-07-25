@@ -117,6 +117,10 @@ agent:
   workspace: ~/.ai-companion/workspace   # the agent's sandbox; writes here run freely
   audit_log: ~/.ai-companion/audit.log   # hash-chained record of every tool call
   max_tool_rounds: 4                     # cap on tool-call → result → tool-call loops per turn
+  jobs:                                  # background digital-worker runtime
+    enabled: true
+    max_rounds: 12                       # LLM rounds per job before salvage
+    max_active: 3
   tools:                                 # capability allowlist — tools are opt-in
     web_search:
       enabled: true

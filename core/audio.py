@@ -362,6 +362,7 @@ class Microphone:
             if (not in_speech and max_wait_s is not None
                     and time.time() - wait_start > max_wait_s):
                 self.last_wait_timed_out = True
+                self.last_wait_s = time.time() - wait_start
                 return np.zeros(0, dtype=np.float32)
             frame, speaking = self._pop_next_frame()
             if frame is None:

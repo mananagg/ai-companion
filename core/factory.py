@@ -110,9 +110,23 @@ def _build_agent(cfg: Config, sink=None):
                 print(f"[ agent: mcp tools={added} ]")
         except Exception as e:
             print(f"[ agent: mcp startup failed: {e} — native tools only ]")
+    agent = AgentLoop(registry, policy, audit,
+                      max_rounds=int(a.get("max_tool_rounds", 4)))
+    # Background jobs (digital-worker runtime): own agent loop per task,
+    # SAME cage, confirm-gated actions fail closed in the background.
+    j = a.get("jobs", {}) or {}
+    if j.get("enabled", True):
+        from .jobs import JobManager
+        agent.jobs = JobManager(agent, workspace,
+                                max_rounds=int(j.get("max_rounds", 12)),
+                                max_active=int(j.get("max_active", 3)))
+        from .tools import make_job_tools
+        for tool in make_job_tools(agent.jobs):
+            registry.register(tool)
+    else:
+        agent.jobs = None
     print(f"[ agent: tools={registry.names()} workspace={workspace} ]")
-    return AgentLoop(registry, policy, audit,
-                     max_rounds=int(a.get("max_tool_rounds", 4)))
+    return agent
 
 
 def build_dialogue(cfg: Config):

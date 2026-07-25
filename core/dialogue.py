@@ -410,6 +410,7 @@ class StreamingPipelineEngine(DialogueEngine):
         self.silence_checkin_s = silence_checkin_s or None
         self._silence_backoff = 1.0
         self._user_turns = 0
+        self._quiet_accum = 0.0
         # A1.5: half_duplex=True suppresses mic during TTS to break the
         # AI-voice-loops-back feedback path. Re-enable spoken barge-in in A2
         # once we have echo cancellation.
@@ -531,7 +532,25 @@ class StreamingPipelineEngine(DialogueEngine):
         self.sink.emit({"type": "state", "value": "idle"})
         self.state.end_turn(spoken)
 
+    def _tick_jobs(self):
+        """Advance background work + surface finished deliverables. Runs on
+        the main (LLM-owning) thread only — see core/jobs.py scheduling."""
+        jobs = getattr(self.agent, "jobs", None) if self.agent else None
+        if jobs is None:
+            return
+        try:
+            jobs.tick(self.llm)
+        except Exception as e:
+            print(f"[ jobs: tick failed: {e} ]")
+        for note in jobs.pop_announcements():
+            print(f"[ job done: {note[:70]} ]")
+            self.sink.emit({"type": "notice", "text": note})
+            self.state.add_system(
+                "Background update to share naturally in your NEXT reply "
+                f"(one short sentence): {note}")
+
     def _one_turn(self):
+        self._tick_jobs()
         print("[ turn: listening… ]", flush=True)
         self.sink.emit({"type": "state", "value": "listening"})
         # A typed turn from the UI preempts the mic (keyboard fallback). The
@@ -543,7 +562,16 @@ class StreamingPipelineEngine(DialogueEngine):
             self._pending_say = None
         if not text:
             if getattr(self.mic, "last_wait_timed_out", False):
-                self._silence_turn()
+                # Accumulate quiet time; the silence check-in fires only when
+                # the full configured window has actually elapsed (short
+                # job-grinding waits don't count as 'ignored her').
+                waited = getattr(self.mic, "last_wait_s", 0.0)
+                self._quiet_accum += waited
+                due = (self.silence_checkin_s or 0) * self._silence_backoff
+                if self.silence_checkin_s and self._user_turns > 0 \
+                        and self._quiet_accum >= due:
+                    self._quiet_accum = 0.0
+                    self._silence_turn()
                 return
             # Surface misses so the testing transcript shows whether MYRA is
             # mis-hearing / hearing echo vs genuinely idle.
@@ -552,6 +580,7 @@ class StreamingPipelineEngine(DialogueEngine):
             return
         self._user_turns += 1
         self._silence_backoff = 1.0     # they spoke — reset the patience curve
+        self._quiet_accum = 0.0
         print(f"you> {text}")
         self.sink.emit({"type": "user", "text": text})
         self.sink.emit({"type": "state", "value": "thinking"})
@@ -623,7 +652,15 @@ class StreamingPipelineEngine(DialogueEngine):
         # to the silence-understanding turn (only armed mid-conversation).
         max_wait = None
         if self.silence_checkin_s and self._user_turns > 0:
-            max_wait = self.silence_checkin_s * self._silence_backoff
+            max_wait = (self.silence_checkin_s * self._silence_backoff
+                        - self._quiet_accum)
+        # Background jobs pending → spin the loop every few seconds so idle
+        # time grinds work (the silence check-in still fires on schedule via
+        # the accumulated-quiet clock).
+        jobs = getattr(self.agent, "jobs", None) if self.agent else None
+        if jobs is not None and any(
+                j.status in ("queued", "running") for j in jobs.jobs.values()):
+            max_wait = 6.0 if max_wait is None else max(1.0, min(max_wait, 6.0))
 
         if getattr(self.stt, "supports_streaming", False):
             self.stt.start_stream()
@@ -1001,6 +1038,18 @@ class TextPipelineEngine(DialogueEngine):
     def turn(self, text: str) -> str:
         """One turn, scriptable — automated tests call this directly."""
         from .agent import parse_tool_calls
+
+        jobs = getattr(self.agent, "jobs", None) if self.agent else None
+        if jobs is not None:
+            try:
+                jobs.tick(self.llm)
+            except Exception as e:
+                print(f"[ jobs: tick failed: {e} ]")
+            for note in jobs.pop_announcements():
+                print(f"[ job done: {note[:70]} ]")
+                self.state.add_system(
+                    "Background update to share naturally in your NEXT reply "
+                    f"(one short sentence): {note}")
 
         if self.state.needs_compaction():
             self.state.compact()
