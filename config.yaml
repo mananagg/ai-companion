@@ -164,16 +164,34 @@ agent:
   vision:
     model: mlx-community/Qwen2-VL-2B-Instruct-4bit   # local VLM for see_screen
     max_tokens: 160
-  # External MCP servers (the ecosystem). Each server's tools register into
-  # the SAME gated registry: default_risk confirm (spoken yes) unless a tool
-  # is explicitly relaxed. String args are path-scanned against deny zones.
-  # Example:
-  #   calendar:
-  #     command: npx
-  #     args: ["-y", "@somevendor/calendar-mcp"]
-  #     default_risk: confirm            # allow | confirm | deny
+  # External MCP servers (the ecosystem — preferred over bespoke APIs).
+  # Every server's tools register into the SAME gated registry: default_risk
+  # confirm (spoken yes) unless explicitly relaxed, all string args scanned
+  # against the deny zones, everything audit-logged. MYRA's cage does not
+  # care where a tool came from.
+  #
+  # EMAIL (provider-agnostic: Gmail, Outlook, iCloud, any IMAP — the server
+  # holds the account auth, we never see credentials). Vetted options:
+  #   • mail-mcp        — Rust, ~30 tools, IMAP/SMTP + MS Graph/EWS, OAuth2
+  #   • email-mcp       — Gmail/Outlook/iCloud/IMAP, AES-256 cred storage
+  # Uncomment and set the command for whichever you install. The risk map
+  # below is the important part: READS run free, anything that SENDS or
+  # DELETES requires your spoken yes, no matter what the server claims.
+  #
+  #   email:
+  #     command: npx                     # or the server's binary
+  #     args: ["-y", "<the-email-mcp-package>"]
+  #     env: {}                          # server-specific auth vars
+  #     default_risk: confirm            # unknown tools ask first
   #     tool_risks:
-  #       list_events: allow             # read-only → no confirmation needed
+  #       list_emails: allow
+  #       read_email: allow
+  #       search_emails: allow
+  #       draft_email: allow             # drafting is harmless; sending isn't
+  #       send_email: confirm            # ALWAYS confirm
+  #       reply_email: confirm
+  #       delete_email: confirm
+  #       # anything omitted inherits default_risk (confirm)
   mcp_servers: {}
   mcp_timeout_s: 30
 
