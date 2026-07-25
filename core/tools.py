@@ -296,7 +296,8 @@ def make_job_tools(jobs) -> list:
                          "the conversation continues — research, analysis, "
                          "'write me a report on X'. The deliverable is saved "
                          "to the workspace and you announce when it's done. "
-                         "Use for anything that takes more than one lookup."),
+                         "Use ONLY for genuinely long work — NEVER for one-step "
+                         "actions like saving a note or one lookup."),
             parameters={"type": "object", "properties": {
                 "task": {"type": "string",
                          "description": "the full task, self-contained"}},

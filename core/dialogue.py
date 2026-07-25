@@ -115,6 +115,16 @@ _ACTION_NUDGE = (
     "asked — no prose. Emit the <tool_call> block now."
 )
 
+# Fabricated success: zero tools ran but the reply claims the deed is done
+# ("Saved it to your workspace!"). Money-grade dishonesty — mechanically
+# overridden with the truth.
+_ACTION_CLAIM = re.compile(
+    r"\b(saved|created|wrote|written|added|noted|deleted|removed|sent|"
+    r"it'?s done|all set)\b", re.IGNORECASE)
+
+_HONEST_FAIL = ("I tried to do that but it didn't go through on my end — "
+                "mind asking me once more?")
+
 _SEARCH_NUDGE = (
     "That question is about current events and you answered without "
     "searching. Your next reply must be ONLY a web_search tool call. Do not "
@@ -798,6 +808,14 @@ class StreamingPipelineEngine(DialogueEngine):
             out = "Here are the live prices I actually got: " + \
                   "; ".join(quotes.splitlines())
             print("[ price check: overrode hallucinated figures ]")
+        # Honesty gate: action requested + zero tools ran + success claimed
+        # → the claim is false. Persist the truth (spoken text already
+        # played, but memory + UI must never record a fabricated success).
+        if (self.agent and not any_calls
+                and _USER_ACTION_REQUEST.search(user_text)
+                and _ACTION_CLAIM.search(out)):
+            print("[ honesty gate: fabricated success overridden ]")
+            out = _HONEST_FAIL
         return out
 
     def _spoken_confirm(self, prompt: str) -> bool:
@@ -1126,6 +1144,11 @@ class TextPipelineEngine(DialogueEngine):
             spoken = "Here are the live prices I actually got: " + \
                      "; ".join(quotes.splitlines())
             print("[ price check: overrode hallucinated figures ]")
+        if (self.agent and not any_calls
+                and _USER_ACTION_REQUEST.search(text)
+                and _ACTION_CLAIM.search(spoken)):
+            print("[ honesty gate: fabricated success overridden ]")
+            spoken = _HONEST_FAIL
         self.state.end_turn(_strip_unspeakable(spoken))
         return spoken
 
