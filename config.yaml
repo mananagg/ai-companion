@@ -31,7 +31,7 @@ llm:
   # mlx (local, private, free) | anthropic (cloud Thinker: frontier reasoning,
   # memory/files/audio STAY LOCAL — only the current context is sent; tools
   # run on-device through the cage). Key: Keychain 'myra-anthropic'.
-  engine: mlx
+  engine: anthropic
   mlx:
     # Qwen2.5-7B-Instruct: the conversational floor for not-looping +
     # context-tracking. 3B kept re-asking the same question and ignored

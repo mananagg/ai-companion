@@ -33,6 +33,10 @@ def check(label, ok, detail=""):
 def build(tmp):
     cfg = Config.load(os.path.join(os.path.dirname(__file__), "..", "config.yaml"))
     cfg.set("dialogue", "engine", value="text_pipeline")
+    # Battery runs on the LOCAL model by default so it never needs a cloud
+    # key or spends money; export MYRA_TEST_LLM=anthropic to exercise the
+    # cloud Thinker path.
+    cfg.set("llm", "engine", value=os.environ.get("MYRA_TEST_LLM", "mlx"))
     cfg.set("memory", "sqlite", "path", value=tmp + "/memory.db")
     cfg.set("memory", "simple", "path", value=tmp + "/absent.json")
     cfg.set("agent", "workspace", value=tmp + "/workspace")

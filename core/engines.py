@@ -465,6 +465,15 @@ class AnthropicLLM(LLMEngine):
                 "  security add-generic-password -s myra-anthropic -a myra "
                 "-w '<YOUR_KEY>'\nor export ANTHROPIC_API_KEY, or switch "
                 "llm.engine back to mlx.")
+        # Placeholder guard: pasting the literal example into Keychain is a
+        # silent 401 later — catch it at boot with an actionable message.
+        if not key.startswith("sk-ant-"):
+            raise RuntimeError(
+                "The stored ANTHROPIC key doesn't look real (expected it to "
+                f"start with 'sk-ant-', got '{key[:12]}…'). Replace it:\n"
+                "  security add-generic-password -U -s myra-anthropic "
+                "-a myra -w 'sk-ant-YOUR_REAL_KEY'\n"
+                "Get one at console.anthropic.com → API Keys.")
         self.client = anthropic.Anthropic(api_key=key)
         self.model = m.get("model", "claude-sonnet-5")
         self.max_tokens = int(m.get("max_tokens", 400))
@@ -557,9 +566,10 @@ class MacSayTTS(TTSEngine):
     # `say` has no separate synth step (the subprocess fork *is* the synth),
     # so synth just normalises text and play_audio does the real work. Means
     # mac_say can't actually pipeline — that's fine, it's the fallback.
-    def synth(self, text: str, speed: float = None):
+    def synth(self, text: str, speed: float = None,
+              voice_settings: dict = None):
         text = text.strip()
-        return text or None  # `say` has no per-call speed hook; affect is a no-op
+        return text or None  # `say` has no per-call hooks; affect is a no-op
 
     def play_audio(self, audio, barge_in: threading.Event) -> None:
         text = audio
@@ -647,10 +657,12 @@ class KokoroTTS(TTSEngine):
         except Exception:
             pass  # warm-up is best-effort; never block startup on it
 
-    def synth(self, text: str, speed: float = None):
+    def synth(self, text: str, speed: float = None,
+              voice_settings: dict = None):
         """Run the model. Returns (samples, sample_rate) or None for empty /
         unspeakable input. `speed` overrides the config pace (A4.5 affect maps
-        mood→pace). Called from a worker thread by the pipelined dialogue."""
+        mood→pace); Kokoro has no expressive controls so voice_settings is
+        ignored here. Called from a worker thread by the pipelined dialogue."""
         text = (text or "").strip()
         if not text:
             return None
@@ -770,19 +782,23 @@ class ElevenLabsTTS(TTSEngine):
               f"(elevenlabs voice={self.voice_id[:8]}…) ]")
         self.aec = aec
 
-    def synth(self, text: str, speed: float = None):
-        import io
+    def synth(self, text: str, speed: float = None,
+              voice_settings: dict = None):
         import requests
-        import soundfile as sf
         text = (text or "").strip()
         if not text:
             return None
+        # A4.5: mood drives the voice CHARACTER (stability/style), not just
+        # pace — this is what makes the emotion audible.
+        body = {"text": text, "model_id": self.model_id,
+                "output_format": "pcm_24000"}
+        if voice_settings:
+            body["voice_settings"] = voice_settings
         try:
             r = requests.post(
                 f"https://api.elevenlabs.io/v1/text-to-speech/{self.voice_id}",
                 headers={"xi-api-key": self.api_key},
-                json={"text": text, "model_id": self.model_id,
-                      "output_format": "pcm_24000"},
+                json=body,
                 params={"output_format": "pcm_24000"},
                 timeout=20)
             r.raise_for_status()

@@ -108,3 +108,46 @@ class AffectEngine:
         # Energy → pace. Tired/sad = slower; animated = a touch quicker.
         speed = 0.9 + (a["energy"] - 0.5) * 0.34          # ~0.73 … 1.07
         return {"speed": round(max(0.7, min(1.15, speed)), 3)}
+
+    @staticmethod
+    def voice_settings(a: Dict[str, float]) -> Dict[str, float]:
+        """Affect → ElevenLabs voice character (this is what makes the mood
+        AUDIBLE rather than just faster/slower):
+
+        stability   low = more emotional variation, high = flat/steady.
+                    Energised or playful ⇒ less stable ⇒ more expressive.
+        style       exaggeration of the voice's own character; rises with
+                    energy + playfulness, falls when she's mellow/tender.
+        similarity  kept high so she never stops sounding like herself.
+        """
+        expressive = (a["energy"] * 0.6 + a["playfulness"] * 0.4)
+        stability = 0.62 - (expressive - 0.5) * 0.5        # ~0.37 … 0.87
+        style = 0.20 + expressive * 0.45                   # ~0.20 … 0.65
+        # Warmth nudges toward steadier, gentler delivery when comforting.
+        if a["valence"] < 0.45:
+            stability += 0.08
+            style -= 0.08
+        return {
+            "stability": round(max(0.25, min(0.9, stability)), 3),
+            "style": round(max(0.0, min(0.8, style)), 3),
+            "similarity_boost": 0.85,
+            "use_speaker_boost": True,
+        }
+
+    # ---- nudge from a non-verbal EVENT (job done, tool failure, …) ----
+    def event(self, kind: str) -> Dict[str, float]:
+        a = self.current()
+        if kind == "job_done":            # satisfaction of finishing work
+            a["valence"] += 0.06
+            a["energy"] += 0.04
+        elif kind == "tool_failed":       # mild deflation, more care
+            a["valence"] -= 0.04
+            a["warmth"] += 0.02
+        elif kind == "user_frustrated":   # she softens and focuses
+            a["warmth"] += 0.08
+            a["playfulness"] -= 0.10
+            a["energy"] -= 0.03
+        a = {d: _clamp(v) for d, v in a.items()}
+        if hasattr(self.memory, "save_affect"):
+            self.memory.save_affect(a)
+        return a

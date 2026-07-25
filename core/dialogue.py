@@ -554,6 +554,11 @@ class StreamingPipelineEngine(DialogueEngine):
             print(f"[ jobs: tick failed: {e} ]")
         for note in jobs.pop_announcements():
             print(f"[ job done: {note[:70]} ]")
+            # Finishing work lifts her mood (A4.5 event-driven affect).
+            try:
+                self.state.affect_now = self.state.affect.event("job_done")
+            except Exception:
+                pass
             self.sink.emit({"type": "notice", "text": note})
             self.state.add_system(
                 "Background update to share naturally in your NEXT reply "
@@ -863,10 +868,12 @@ class StreamingPipelineEngine(DialogueEngine):
         audio_q: "queue.Queue" = queue.Queue(maxsize=2)
         state = {"interrupted": False, "played": []}
         # A4.5: mood → speaking pace for this turn.
-        tts_speed = None
+        tts_speed, tts_voice = None, None
         try:
             from .affect import AffectEngine
-            tts_speed = AffectEngine.tts_params(self.state.affect_now).get("speed")
+            a = self.state.affect_now
+            tts_speed = AffectEngine.tts_params(a).get("speed")
+            tts_voice = AffectEngine.voice_settings(a)
         except Exception:
             pass
 
@@ -881,7 +888,8 @@ class StreamingPipelineEngine(DialogueEngine):
                     spoken = _strip_unspeakable(s)
                     if not spoken:
                         continue
-                    artifact = self.tts.synth(spoken, speed=tts_speed)
+                    artifact = self.tts.synth(spoken, speed=tts_speed,
+                                              voice_settings=tts_voice)
                     if artifact is not None and not state["interrupted"]:
                         audio_q.put((spoken, artifact))
             finally:

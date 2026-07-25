@@ -59,11 +59,13 @@ class TTSEngine(ABC):
     trivially — `synth` returns a token, `play_audio` does the real work."""
 
     @abstractmethod
-    def synth(self, text: str, speed: float = None):
+    def synth(self, text: str, speed: float = None,
+              voice_settings: dict = None):
         """Synthesize `text` into an opaque artifact (audio buffer, text token,
         whatever the engine needs). Return None for empty / unspeakable input.
-        `speed` is an optional pace override (A4.5 affect→voice); engines that
-        can't vary pace ignore it. The dialogue layer passes the returned value
+        `speed` is an optional pace override and `voice_settings` an optional
+        expressive-character override (A4.5 affect→voice); engines that
+        can't vary them ignore them. The dialogue layer passes the returned value
         straight back to play_audio() — it never inspects it."""
 
     @abstractmethod
