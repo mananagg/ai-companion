@@ -157,6 +157,8 @@ agent:
     run_shell:       {enabled: false}    # set true to allow gated shell access
     stock_price:     {enabled: true}     # live quotes via yfinance (ALLOW; read-only)
     get_news:        {enabled: true, max_items: 8}  # real headlines (ddgs news + Google News RSS fallback)
+    get_weather:     {enabled: true, default_place: ""}  # keyless (Open-Meteo); set default_place to your city
+    set_alarm:       {enabled: true}     # timed reminder that alerts ('in 20 minutes' / explicit time)
     see_screen:      {enabled: false}    # A4 screen awareness; pulls a ~2GB vision model. Confirm-gated.
     point_screen:    {enabled: false}    # A7 'Show Me': on-screen pointer while she explains. Needs vision model + the app running. Confirm-gated.
   vision:

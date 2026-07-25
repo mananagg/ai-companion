@@ -313,6 +313,81 @@ def make_job_tools(jobs) -> list:
     ]
 
 
+# ----------------------------- weather -----------------------------
+# WMO weather codes → plain speech (Open-Meteo returns the numeric code).
+_WMO = {
+    0: "clear", 1: "mostly clear", 2: "partly cloudy", 3: "overcast",
+    45: "foggy", 48: "freezing fog", 51: "light drizzle", 53: "drizzle",
+    55: "heavy drizzle", 61: "light rain", 63: "rain", 65: "heavy rain",
+    66: "freezing rain", 67: "heavy freezing rain", 71: "light snow",
+    73: "snow", 75: "heavy snow", 77: "snow grains", 80: "rain showers",
+    81: "heavy rain showers", 82: "violent rain showers", 85: "snow showers",
+    86: "heavy snow showers", 95: "a thunderstorm",
+    96: "a thunderstorm with hail", 99: "a severe thunderstorm with hail",
+}
+
+
+def make_weather_tool(default_place: str = "") -> Tool:
+    def get_weather(place: str = "") -> str:
+        import requests
+        q = (place or default_place).strip()
+        try:
+            if q:
+                g = requests.get(
+                    "https://geocoding-api.open-meteo.com/v1/search",
+                    params={"name": q, "count": 1}, timeout=10).json()
+                hits = g.get("results") or []
+                if not hits:
+                    return (f"error: couldn't find '{q}'. Ask them which "
+                            "city you should check — don't guess.")
+                loc = hits[0]
+                lat, lon, name = loc["latitude"], loc["longitude"], loc["name"]
+            else:
+                # No place given and no default: ask rather than assume.
+                return ("error: no location known. Ask them which city, or "
+                        "set agent.tools.get_weather.default_place in config.")
+            r = requests.get(
+                "https://api.open-meteo.com/v1/forecast",
+                params={"latitude": lat, "longitude": lon,
+                        "current": "temperature_2m,apparent_temperature,"
+                                   "precipitation,weather_code,wind_speed_10m",
+                        "daily": "temperature_2m_max,temperature_2m_min,"
+                                 "precipitation_probability_max",
+                        "temperature_unit": "fahrenheit",
+                        "timezone": "auto", "forecast_days": 2},
+                timeout=10)
+            r.raise_for_status()
+            d = r.json()
+        except Exception as e:
+            return f"weather lookup failed ({e}). Say so — never invent it."
+        c, dy = d["current"], d["daily"]
+        sky = _WMO.get(int(c.get("weather_code", -1)), "unsettled")
+        return (DATA_FRAME_HEADER +
+                f"{name}: {round(c['temperature_2m'])}°F right now "
+                f"(feels {round(c['apparent_temperature'])}°), {sky}, "
+                f"wind {round(c['wind_speed_10m'])} mph. "
+                f"Today {round(dy['temperature_2m_min'][0])}–"
+                f"{round(dy['temperature_2m_max'][0])}°F, "
+                f"{dy['precipitation_probability_max'][0]}% chance of rain. "
+                f"Tomorrow {round(dy['temperature_2m_min'][1])}–"
+                f"{round(dy['temperature_2m_max'][1])}°F, "
+                f"{dy['precipitation_probability_max'][1]}%."
+                "\n(Say this conversationally — one or two sentences, no "
+                "data dump, and round the numbers.)")
+
+    return Tool(
+        spec=ToolSpec("get_weather", base_risk=Risk.ALLOW, network=True),
+        description=("Current conditions + today/tomorrow forecast for a "
+                     "city. ALWAYS use this for weather — never guess or "
+                     "use web_search."),
+        parameters={"type": "object", "properties": {
+            "place": {"type": "string",
+                      "description": "city name; omit to use their default"}},
+        },
+        fn=get_weather,
+    )
+
+
 # ----------------------------- news -----------------------------
 def make_news_tool(max_items: int = 8) -> Tool:
     def _via_ddgs(topic: str):
@@ -499,4 +574,7 @@ def build_registry(cfg, resolve=None) -> ToolRegistry:
     nw = t.get("get_news", {}) or {}
     if nw.get("enabled", True):
         reg.register(make_news_tool(int(nw.get("max_items", 8))))
+    wx = t.get("get_weather", {}) or {}
+    if wx.get("enabled", True):
+        reg.register(make_weather_tool(str(wx.get("default_place", ""))))
     return reg

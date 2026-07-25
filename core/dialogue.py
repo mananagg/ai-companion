@@ -199,6 +199,28 @@ _PRICE_TOKEN = re.compile(r"\d{1,6}\.\d{2}")
 _NEWS_QUERY = re.compile(r"\b(news|headlines?)\b", re.IGNORECASE)
 
 
+# Weather intent → same deterministic treatment (a guessed temperature is a
+# hallucination the user can feel).
+_WEATHER_QUERY = re.compile(
+    r"\b(weather|temperature|forecast|how (?:hot|cold|warm)|"
+    r"(?:is it|will it) (?:rain|snow))\b", re.IGNORECASE)
+_WEATHER_PLACE = re.compile(
+    r"\b(?:in|for|at)\s+([A-Z][\w.\- ]{1,40}?)"
+    r"(?=\s*[?.!,]|\s+(?:today|tomorrow|now|tonight)\b|$)")
+
+
+def _prefetch_weather(agent, user_text: str):
+    """Weather questions get real numbers fetched by CODE before the model
+    speaks — same rule as prices and headlines."""
+    if agent is None or not _WEATHER_QUERY.search(user_text):
+        return None
+    if agent.registry.get("get_weather") is None:
+        return None
+    m = _WEATHER_PLACE.search(user_text)
+    return agent.execute("get_weather",
+                         {"place": m.group(1).strip() if m else ""})
+
+
 def _prefetch_news(agent, user_text: str):
     if agent is None or not _NEWS_QUERY.search(user_text):
         return None
@@ -751,6 +773,13 @@ class StreamingPipelineEngine(DialogueEngine):
                 "LIVE HEADLINES just fetched (authoritative — summarize "
                 "these actual stories, 3-4 of them, conversationally):\n"
                 + news)
+        wx = _prefetch_weather(self.agent, user_text)
+        if wx and not wx.startswith("error"):
+            self._round_tools.append("get_weather")
+            print("[ prefetched weather ]")
+            self.state.add_system(
+                "LIVE WEATHER just fetched (authoritative — use these "
+                "exact numbers, spoken naturally):\n" + wx)
         for _ in range(max_rounds):
             full = self._generate_and_speak(self.state.messages, barge,
                                             label="ai > ", tools=tools,
@@ -1105,6 +1134,13 @@ class TextPipelineEngine(DialogueEngine):
                 "LIVE HEADLINES just fetched (authoritative — summarize "
                 "these actual stories, 3-4 of them, conversationally):\n"
                 + news)
+        wx = _prefetch_weather(self.agent, text)
+        if wx and not wx.startswith("error"):
+            round_tools.append("get_weather")
+            print("[ prefetched weather ]")
+            self.state.add_system(
+                "LIVE WEATHER just fetched (authoritative — use these "
+                "exact numbers, spoken naturally):\n" + wx)
         for _ in range(max_rounds):
             full = "".join(self.llm.stream(self.state.messages, tools=tools,
                                            temperature=round_temp))

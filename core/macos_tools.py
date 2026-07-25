@@ -94,6 +94,45 @@ def make_reminder_create_tool() -> Tool:
     )
 
 
+def make_alarm_tool() -> Tool:
+    """Alarms via a timed Reminder + notification. (macOS has no scriptable
+    Clock app; a due-dated reminder is the reliable native path and shows an
+    alert at the time.)"""
+    import re as _re
+
+    def set_alarm(when: str, label: str = "Alarm") -> str:
+        # AppleScript parses natural dates like "July 25, 2026 7:00 AM";
+        # relative phrasing ("in 20 minutes") is handled here.
+        rel = _re.match(r"\s*in\s+(\d+)\s*(min|minute|minutes|hour|hours|h|m)\b",
+                        when or "", _re.IGNORECASE)
+        if rel:
+            n = int(rel.group(1))
+            unit = rel.group(2).lower()
+            secs = n * (3600 if unit.startswith("h") else 60)
+            date_expr = f"((current date) + {secs})"
+        else:
+            date_expr = f'(date "{_q(when)}")'
+        script = (
+            f'tell application "Reminders" to make new reminder with '
+            f'properties {{name:"{_q(label)}", remind me date:{date_expr}}}'
+        )
+        out = _osascript(script)
+        return out if out.startswith("error:") else \
+            f"Alarm set: {label} at {when}."
+
+    return Tool(
+        spec=ToolSpec("set_alarm", base_risk=Risk.ALLOW),
+        description=("Set an alarm/timed reminder that alerts at a given "
+                     "time. `when` accepts 'in 20 minutes', 'in 2 hours', or "
+                     "an explicit date-time like 'July 25, 2026 7:00 AM'."),
+        parameters={"type": "object", "properties": {
+            "when": {"type": "string", "description": "when it should fire"},
+            "label": {"type": "string", "description": "what it's for"}},
+            "required": ["when"]},
+        fn=set_alarm,
+    )
+
+
 # ----------------------------- Calendar -----------------------------
 def make_calendar_list_tool() -> Tool:
     def calendar_list(days: int = 7) -> str:
@@ -326,6 +365,7 @@ def register_macos_tools(reg, cfg, resolve, policy, sink=None):
         "notes_create": lambda: make_note_create_tool(),
         "notes_list": lambda: make_note_list_tool(),
         "reminder_create": lambda: make_reminder_create_tool(),
+        "set_alarm": lambda: make_alarm_tool(),
         "calendar_list": lambda: make_calendar_list_tool(),
         "calendar_create": lambda: make_calendar_create_tool(),
         "open_app": lambda: make_open_app_tool(),
