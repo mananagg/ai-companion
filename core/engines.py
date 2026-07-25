@@ -423,6 +423,126 @@ class MLXLLM(LLMEngine):
             self.reset_cache()
 
 
+class AnthropicLLM(LLMEngine):
+    """Cloud Thinker (optional): frontier reasoning while EVERYTHING personal
+    stays local. Only the current conversation context is sent per request —
+    memory.db, files, audio, and tools all remain on-device; tool calls
+    execute locally through the same security cage.
+
+    Adapter design: Claude's native tool_use blocks are converted to our
+    <tool_call>{json}</tool_call> text protocol on the way out, so the
+    dialogue loop, nudges, and parser work unchanged — swapping Thinkers is
+    a config line, exactly like every other engine.
+
+    Key: ANTHROPIC_API_KEY env var, else Keychain service 'myra-anthropic'
+    (store: security add-generic-password -s myra-anthropic -a myra -w KEY).
+    """
+
+    @staticmethod
+    def _load_key() -> str:
+        import os as _os
+        key = _os.environ.get("ANTHROPIC_API_KEY", "")
+        if key:
+            return key
+        try:
+            r = subprocess.run(
+                ["security", "find-generic-password", "-s",
+                 "myra-anthropic", "-w"],
+                capture_output=True, text=True, timeout=5)
+            if r.returncode == 0:
+                return r.stdout.strip()
+        except Exception:
+            pass
+        return ""
+
+    def __init__(self, cfg):
+        import anthropic
+        m = cfg.section("llm", "anthropic")
+        key = self._load_key()
+        if not key:
+            raise RuntimeError(
+                "llm.engine is 'anthropic' but no API key found. Run:\n"
+                "  security add-generic-password -s myra-anthropic -a myra "
+                "-w '<YOUR_KEY>'\nor export ANTHROPIC_API_KEY, or switch "
+                "llm.engine back to mlx.")
+        self.client = anthropic.Anthropic(api_key=key)
+        self.model = m.get("model", "claude-sonnet-5")
+        self.max_tokens = int(m.get("max_tokens", 400))
+        self.temperature = float(m.get("temperature", 0.7))
+        print(f"[ llm : cloud thinker ({self.model}) — memory stays local ]")
+
+    def reset_cache(self):
+        pass  # server-side; nothing to manage
+
+    # ---- adapters (unit-tested without a key) ----
+    @staticmethod
+    def convert_messages(messages):
+        """Our transcript → (system_str, anthropic_messages). Anthropic takes
+        ONE system param; our mid-conversation system notes become inline
+        user context blocks. role 'tool' becomes a tagged user message —
+        history is plain text; NEW tool use goes through native tool_use."""
+        system_parts, out = [], []
+        for msg in messages:
+            role, content = msg["role"], msg.get("content", "")
+            if role == "system":
+                if not out:                      # leading system → system param
+                    system_parts.append(content)
+                else:
+                    out.append({"role": "user",
+                                "content": f"[context note]\n{content}"})
+            elif role == "tool":
+                out.append({"role": "user",
+                            "content": f"[result of {msg.get('name', 'tool')}]"
+                                       f"\n{content}"})
+            elif role in ("user", "assistant") and content:
+                # Merge consecutive same-role messages (API requires
+                # alternation after tool-result folding).
+                if out and out[-1]["role"] == role:
+                    out[-1]["content"] += "\n" + content
+                else:
+                    out.append({"role": role, "content": content})
+        if not out or out[0]["role"] != "user":
+            out.insert(0, {"role": "user", "content": "(conversation begins)"})
+        return "\n\n".join(system_parts), out
+
+    @staticmethod
+    def convert_tools(tools):
+        """OpenAI-style schemas (ours) → Anthropic tool format."""
+        out = []
+        for t in tools or []:
+            f = t.get("function", t)
+            out.append({"name": f["name"],
+                        "description": f.get("description", ""),
+                        "input_schema": f.get("parameters",
+                                              {"type": "object",
+                                               "properties": {}})})
+        return out
+
+    def stream(self, messages, tools=None, temperature=None):
+        system, msgs = self.convert_messages(messages)
+        kwargs = dict(model=self.model, max_tokens=self.max_tokens,
+                      system=system or "You are a helpful voice companion.",
+                      messages=msgs,
+                      temperature=self.temperature if temperature is None
+                      else temperature)
+        a_tools = self.convert_tools(tools)
+        if a_tools:
+            kwargs["tools"] = a_tools
+        with self.client.messages.stream(**kwargs) as stream:
+            for event in stream:
+                if event.type == "content_block_delta" and \
+                        getattr(event.delta, "type", "") == "text_delta":
+                    yield event.delta.text
+                elif event.type == "content_block_stop":
+                    block = getattr(event, "content_block", None)
+                    if block is not None and \
+                            getattr(block, "type", "") == "tool_use":
+                        yield ('<tool_call>'
+                               + json.dumps({"name": block.name,
+                                             "arguments": block.input})
+                               + '</tool_call>')
+
+
 # ----------------------------- TTS -----------------------------
 class MacSayTTS(TTSEngine):
     """Zero-dependency day-one voice via macOS `say`. Aborts mid-sentence when

@@ -8,14 +8,14 @@ from .audio import Microphone, EchoCanceller
 from .personality import load_persona
 from .engines import (
     FasterWhisperSTT, ParakeetMLXSTT, WhisperMLXSTT,
-    MLXLLM, MacSayTTS, KokoroTTS, ElevenLabsTTS, SimpleMemory,
+    MLXLLM, AnthropicLLM, MacSayTTS, KokoroTTS, ElevenLabsTTS, SimpleMemory,
 )
 from .memory import SQLiteMemory
 from .dialogue import StreamingPipelineEngine, TextPipelineEngine, FullDuplexEngine
 
 STT_REGISTRY = {"faster_whisper": FasterWhisperSTT, "parakeet_mlx": ParakeetMLXSTT,
                 "whisper_mlx": WhisperMLXSTT}
-LLM_REGISTRY = {"mlx": MLXLLM}
+LLM_REGISTRY = {"mlx": MLXLLM, "anthropic": AnthropicLLM}
 TTS_REGISTRY = {"mac_say": MacSayTTS, "kokoro": KokoroTTS,
                 "elevenlabs": ElevenLabsTTS}
 MEMORY_REGISTRY = {"simple": SimpleMemory, "sqlite": SQLiteMemory}

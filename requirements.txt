@@ -24,3 +24,4 @@ speexdsp             # A1.5 acoustic echo cancellation (requires `brew install s
 #                    # would need an isolated venv/subprocess.
 yfinance             # live stock quotes (stock_price tool)
 silero-vad           # neural VAD: only human speech opens the mic gate
+anthropic            # cloud Thinker (optional; key in Keychain 'myra-anthropic')
