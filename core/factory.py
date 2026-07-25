@@ -16,6 +16,8 @@ from .dialogue import StreamingPipelineEngine, TextPipelineEngine, FullDuplexEng
 STT_REGISTRY = {"faster_whisper": FasterWhisperSTT, "parakeet_mlx": ParakeetMLXSTT,
                 "whisper_mlx": WhisperMLXSTT}
 LLM_REGISTRY = {"mlx": MLXLLM, "anthropic": AnthropicLLM}
+
+
 TTS_REGISTRY = {"mac_say": MacSayTTS, "kokoro": KokoroTTS,
                 "elevenlabs": ElevenLabsTTS}
 MEMORY_REGISTRY = {"simple": SimpleMemory, "sqlite": SQLiteMemory}
@@ -24,6 +26,49 @@ DIALOGUE_REGISTRY = {
     "text_pipeline": TextPipelineEngine,
     "full_duplex": FullDuplexEngine,
 }
+
+
+class FallbackLLM:
+    """Cloud Thinker with a local safety net. If the cloud call fails mid-
+    conversation (no credits, rate limit, offline), MYRA finishes the turn on
+    the local model instead of crashing — and says nothing about it. The
+    local engine is loaded lazily so the happy path costs nothing."""
+
+    def __init__(self, primary, build_backup):
+        self._primary = primary
+        self._build_backup = build_backup
+        self._backup = None
+        self._warned = False
+
+    def _fallback(self):
+        if self._backup is None:
+            print("[ llm : cloud unavailable — loading local fallback… ]")
+            self._backup = self._build_backup()
+        return self._backup
+
+    def reset_cache(self):
+        for e in (self._primary, self._backup):
+            if e is not None and hasattr(e, "reset_cache"):
+                e.reset_cache()
+
+    def stream(self, messages, tools=None, temperature=None):
+        try:
+            # Buffer the first chunk so a connection-time failure can still
+            # be rerouted to the local model before anything is spoken.
+            it = self._primary.stream(messages, tools=tools,
+                                      temperature=temperature)
+            first = next(it, None)
+        except Exception as e:
+            if not self._warned:
+                print(f"[ llm : cloud call failed ({type(e).__name__}) — "
+                      "using local model ]")
+                self._warned = True
+            yield from self._fallback().stream(messages, tools=tools,
+                                               temperature=temperature)
+            return
+        if first is not None:
+            yield first
+            yield from it
 
 
 def _pick(registry, name, kind):
@@ -129,20 +174,31 @@ def _build_agent(cfg: Config, sink=None):
     return agent
 
 
+def _build_llm(cfg: Config):
+    """Build the Thinker. When the cloud engine is selected, wrap it so a
+    failure (no credits, offline, rate limit) silently degrades to the local
+    model instead of ending the conversation."""
+    name = cfg.get("llm", "engine")
+    engine = _pick(LLM_REGISTRY, name, "LLM")(cfg)
+    if name == "mlx" or not cfg.get("llm", "fallback_to_local", default=True):
+        return engine
+    return FallbackLLM(engine, lambda: MLXLLM(cfg))
+
+
 def build_dialogue(cfg: Config):
     engine_name = cfg.get("dialogue", "engine")
 
     # Text mode: same brain (LLM + memory + agent), no audio stack at all —
     # no mic, no TTS, no STT, no AEC. Boots in seconds, scriptable.
     if engine_name == "text_pipeline":
-        llm = _pick(LLM_REGISTRY, cfg.get("llm", "engine"), "LLM")(cfg)
+        llm = _build_llm(cfg)
         memory = _pick(MEMORY_REGISTRY, cfg.get("memory", "engine"), "memory")(cfg)
         return TextPipelineEngine(llm, memory, load_persona(),
                                   agent=_build_agent(cfg))
 
     aec = _build_aec(cfg)
     stt = _pick(STT_REGISTRY, cfg.get("stt", "engine"), "STT")(cfg)
-    llm = _pick(LLM_REGISTRY, cfg.get("llm", "engine"), "LLM")(cfg)
+    llm = _build_llm(cfg)
     tts = _build_tts(cfg, aec)
     memory = _pick(MEMORY_REGISTRY, cfg.get("memory", "engine"), "memory")(cfg)
     persona = load_persona()

@@ -46,6 +46,9 @@ llm:
     # every turn (~7s → <1s prompt eval on M4). Falls back to full eval
     # automatically if the prefix ever diverges. Disable only for debugging.
     prompt_cache: true
+  # If the cloud Thinker fails mid-conversation (no credits, offline, rate
+  # limit) MYRA finishes on the local model instead of crashing.
+  fallback_to_local: true
   anthropic:
     model: claude-sonnet-5           # fast + smart; claude-opus-4-8 for max depth
     max_tokens: 400
