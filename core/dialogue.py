@@ -241,6 +241,31 @@ def _clean_company(raw: str) -> str:
 _STOCK_ENTITY = _STOCK_ENTITY_PATTERNS[0]     # kept for existing tests
 
 
+# Note-saving is the most common action and the local model's tool-routing
+# collapses as the tool list grows (19 tools now) — so, like prices/news/
+# weather, CODE performs the obvious case and the model only phrases it.
+_SAVE_NOTE = re.compile(
+    r"\b(?:save|write|jot|make|create)\b[^.?!]*?\b(?:note|file)\b"
+    r"[^.?!]*?\bcalled\s+(?P<name>[\w.\-]+)"
+    r"[^.?!]*?\b(?:with|saying|that says|containing)\b\s*"
+    r"(?:the\s+)?(?:text|content)?\s*:?\s*(?P<body>.+?)[.?!]*$",
+    re.IGNORECASE)
+
+
+def _prefetch_save_note(agent, user_text: str):
+    """Handle an unambiguous 'save a note called X with the text Y' directly."""
+    if agent is None or agent.registry.get("write_file") is None:
+        return None
+    m = _SAVE_NOTE.search(user_text.strip())
+    if not m:
+        return None
+    name = m.group("name").strip()
+    body = m.group("body").strip().strip('"\'')
+    if not name or not body:
+        return None
+    return agent.execute("write_file", {"path": name, "content": body})
+
+
 def _prefetch_stock_quotes(agent, user_text: str):
     """If this is a parseable price question, fetch quotes NOW (code, not
     model). Returns authoritative results text, or None."""
@@ -847,6 +872,13 @@ class StreamingPipelineEngine(DialogueEngine):
                           if m["role"] == "user"), "")
         # Deterministic quotes: fetch BEFORE generation so live numbers are
         # in context and stale remembered prices can't win.
+        saved = _prefetch_save_note(self.agent, user_text)
+        if saved and not saved.startswith("error"):
+            self._round_tools.append("write_file")
+            print(f"[ prefetched save: {saved[:60]} ]")
+            self.state.add_system(
+                "ALREADY SAVED for them (done — just confirm it in one short "
+                "sentence, don't call another tool):\n" + saved)
         quotes = _prefetch_stock_quotes(self.agent, user_text)
         if quotes:
             self._round_tools.append("stock_price")
@@ -890,8 +922,8 @@ class StreamingPipelineEngine(DialogueEngine):
                 # A prefetch already put authoritative data in context — the
                 # work IS done, so tool-chasing nudges would only make her
                 # announce a search she doesn't need.
-                prefetched = bool(quotes or news or wx)
-                if self.agent and nudged < 2 and not prefetched:
+                prefetched = bool(quotes or news or wx or saved)
+                if self.agent and nudged < 3 and not prefetched:
                     spoken_txt = _strip_tool_calls(full)
                     searched = any(c in ("web_search", "fetch_page")
                                    for c in self._round_tools)
@@ -1213,6 +1245,13 @@ class TextPipelineEngine(DialogueEngine):
         round_temp = None
         any_calls = False
         round_tools = []
+        saved = _prefetch_save_note(self.agent, text)
+        if saved and not saved.startswith("error"):
+            round_tools.append("write_file")
+            print(f"[ prefetched save: {saved[:60]} ]")
+            self.state.add_system(
+                "ALREADY SAVED for them (done — just confirm it in one short "
+                "sentence, don't call another tool):\n" + saved)
         quotes = _prefetch_stock_quotes(self.agent, text)
         if quotes:
             round_tools.append("stock_price")
@@ -1247,8 +1286,8 @@ class TextPipelineEngine(DialogueEngine):
                 # A prefetch already put authoritative data in context — the
                 # work IS done, so tool-chasing nudges would only make her
                 # announce a search she doesn't need.
-                prefetched = bool(quotes or news or wx)
-                if self.agent and nudged < 2 and not prefetched:
+                prefetched = bool(quotes or news or wx or saved)
+                if self.agent and nudged < 3 and not prefetched:
                     spoken_txt = _strip_tool_calls(full)
                     searched = any(c in ("web_search", "fetch_page")
                                    for c in round_tools)
