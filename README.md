@@ -19,9 +19,11 @@ git clone <this-repo> && cd ai-companion
 .venv/bin/python run.py
 ```
 
-Modes: `--duplex` (interrupt her mid-sentence; headphones best) ·
-`--ui` (the floating ring, see [mac/README.md](mac/README.md)) · `--text`
-(keyboard). All behavior is config-driven: [config.yaml](config.yaml).
+Full-duplex is the default — just talk, and interrupt her whenever you like.
+Modes: `--ui` (the floating ring, see [mac/README.md](mac/README.md)) ·
+`--text` (keyboard) · `--turn-based` (mic muted while she speaks, if barge-in
+is twitchy on speakers). All behavior is config-driven:
+[config.yaml](config.yaml).
 
 ## What she can do today
 

@@ -5,11 +5,13 @@
 # ============================================================
 
 dialogue:
-  # streaming_pipeline: turn-based, mic muted while MYRA talks (robust on speakers)
-  # full_duplex:       FD-1 — mic open while she speaks, spoken interruption,
-  #                    truthful interrupted-memory. Best with headphones/AEC.
+  # full_duplex (DEFAULT): mic stays open while MYRA speaks — interrupt her
+  #                    any time; truthful interrupted-memory. Best with
+  #                    headphones; AEC handles speakers.
+  # streaming_pipeline: turn-based fallback (mic muted while she talks) if
+  #                    your room/speakers make barge-in too twitchy.
   # text_pipeline:     keyboard harness (run.py --text)
-  engine: streaming_pipeline
+  engine: full_duplex
 
 stt:
   engine: whisper_mlx            # whisper_mlx (most accurate) | parakeet_mlx (fastest) | faster_whisper (CPU)
