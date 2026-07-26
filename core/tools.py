@@ -514,17 +514,35 @@ def make_stock_price_tool() -> Tool:
                 sym = (h.get("symbol") or "").upper()
                 if not sym or sym in tried:
                     continue
+                # Only real listed equities: Yahoo happily returns GBP mutual
+                # funds ('0P0000KATM.L') for fuzzy queries. And the match must
+                # share a word with what was asked, so a bad parse can't
+                # silently resolve to an unrelated company.
+                if (h.get("quoteType") or "").upper() != "EQUITY":
+                    continue
+                name = (h.get("shortname") or h.get("longname") or "")
+                # Funds/ETFs that track a private company (e.g. a "SPACEX
+                # HIGHSHARES ETF") are NOT that company's stock.
+                if re.search(r"\b(etf|fund|trust|index|shares?)\b", name, re.I):
+                    continue
+                q_words = {w.lower().strip(".,") for w in cand.split()
+                           if len(w) > 2}
+                n_words = {w.lower().strip(".,") for w in name.split()}
+                if q_words and not (q_words & n_words) and sym != cand.upper():
+                    continue
                 try:
                     price, cur = _quote(sym)
-                    name = h.get("shortname") or h.get("longname") or sym
+                    name = name or sym
                     return (DATA_FRAME_HEADER +
                             f"{name} ({sym}): {price:.2f} {cur} (live "
                             "market price). State this EXACT figure — do "
                             "not round differently or invent movement/%.")
                 except Exception:
                     tried.append(sym)
-        return (f"error: no live quote found for '{q}'. Tell the user "
-                "plainly you couldn't get a quote — NEVER invent a price.")
+        return (f"error: no listed stock found for '{q}' — it may be "
+                "PRIVATE (not publicly traded) or the name may be off. Say "
+                "that plainly; NEVER invent a price or substitute a "
+                "different company.")
 
     return Tool(
         spec=ToolSpec("stock_price", base_risk=Risk.ALLOW, network=True),

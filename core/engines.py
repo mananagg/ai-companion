@@ -563,7 +563,16 @@ class AnthropicLLM(LLMEngine):
         a_tools = self.convert_tools(tools)
         if a_tools:
             kwargs["tools"] = a_tools
-        with self.client.messages.stream(**kwargs) as stream:
+        try:
+            stream_cm = self.client.messages.stream(**kwargs)
+        except Exception as e:                       # surface WHY, not just the type
+            msg = str(e)
+            if "credit balance" in msg.lower():
+                raise RuntimeError(
+                    "Anthropic credit balance is empty — add credits at "
+                    "console.anthropic.com → Plans & Billing") from e
+            raise
+        with stream_cm as stream:
             for event in stream:
                 if event.type == "content_block_delta" and \
                         getattr(event.delta, "type", "") == "text_delta":

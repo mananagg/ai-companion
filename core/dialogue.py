@@ -190,17 +190,52 @@ _STOCK_STOPWORDS = re.compile(
     re.IGNORECASE)
 
 
+# Capitalised words that are never companies (sentence starters, pronouns).
+_NOT_A_COMPANY = {
+    "with", "i'm", "im", "i", "the", "a", "an", "and", "but", "so", "what",
+    "whats", "what's", "how", "why", "when", "where", "who", "can", "could",
+    "would", "should", "give", "get", "tell", "show", "check", "find", "look",
+    "looking", "want", "need", "please", "hey", "hi", "hello", "myra", "ok",
+    "okay", "yes", "no", "also", "just", "let", "lets", "let's", "there",
+    "here", "that", "this", "these", "those", "it", "its", "it's", "we",
+    "you", "they", "he", "she", "my", "your", "our", "for", "specific",
+    "recent", "today", "now", "current", "latest", "stats", "info", "some",
+}
+
+
 def _clean_company(raw: str) -> str:
-    # Strip leading request-verbiage ("what's", "give me", "tell me the") —
-    # the patterns can capture it when the company sits mid-sentence.
-    raw = re.sub(r"^\s*(?:what'?s?|whats|hows?|tell me|give me|show me|get me|"
-                 r"check|find|look up|can you|could you|please|i want|"
-                 r"do you know)\b[\s,]*", " ", raw or "", flags=re.IGNORECASE)
-    raw = re.sub(r"\b(current|latest|today'?s|right now|now|please|the)\b",
-                 " ", raw, flags=re.IGNORECASE)
-    raw = re.sub(r"\b(stock|share|shares|price|prices|quote|value)\b", " ",
-                 raw, flags=re.IGNORECASE)
-    return re.sub(r"\s{2,}", " ", raw).strip(" ,.?!'\"")
+    """Reduce a captured phrase to a plausible company/ticker.
+
+    Greedy phrase capture was resolving junk into real tickers ("I'm looking
+    for specific" → Impinj). So we keep only ticker-shaped tokens or runs of
+    Capitalised words, capped at 3 words — a company name, not a sentence."""
+    raw = re.sub(r"\b(stock|share|shares|price|prices|quote|value|current|"
+                 r"latest|recent|today'?s|now)\b", " ", raw or "",
+                 flags=re.IGNORECASE)
+    raw = raw.strip(" ,.?!'\"")
+    if not raw:
+        return ""
+    # All-caps ticker anywhere in the fragment wins outright.
+    tick = re.search(r"\b[A-Z]{1,5}(?:\.[A-Z])?\b", raw)
+    words = raw.split()
+    caps = []
+    for w in words:
+        bare = w.strip(",.?!'\"")
+        if not bare:
+            continue
+        if bare.lower() in _NOT_A_COMPANY:
+            if caps:
+                break                  # end of the company run
+            continue                   # skip leading filler
+        if bare[0].isupper() or bare.isupper():
+            caps.append(bare)
+        elif caps:
+            break                      # keep only the FIRST capitalised run
+    if caps:
+        return " ".join(caps[:3])
+    if tick and len(words) <= 2:
+        return tick.group(0)
+    return ""
 
 
 _STOCK_ENTITY = _STOCK_ENTITY_PATTERNS[0]     # kept for existing tests
@@ -852,7 +887,11 @@ class StreamingPipelineEngine(DialogueEngine):
                 # the model promised an action, or the user explicitly asked
                 # for one and the whole turn fired nothing.
                 nudge = None
-                if self.agent and nudged < 2:
+                # A prefetch already put authoritative data in context — the
+                # work IS done, so tool-chasing nudges would only make her
+                # announce a search she doesn't need.
+                prefetched = bool(quotes or news or wx)
+                if self.agent and nudged < 2 and not prefetched:
                     spoken_txt = _strip_tool_calls(full)
                     searched = any(c in ("web_search", "fetch_page")
                                    for c in self._round_tools)
@@ -871,7 +910,7 @@ class StreamingPipelineEngine(DialogueEngine):
                 if nudge:
                     nudged += 1
                     round_temp = 0.2   # near-greedy: protocol, not personality
-                    print("[ nudge: action requested, no tool call ]")
+                    print(f"[ nudge: {nudge.split('.')[0][:48]}… ]")
                     self.state.add_system(nudge)
                     continue
                 break
@@ -1205,7 +1244,11 @@ class TextPipelineEngine(DialogueEngine):
             calls = parse_tool_calls(full) if self.agent else []
             if not calls:
                 nudge = None
-                if self.agent and nudged < 2:
+                # A prefetch already put authoritative data in context — the
+                # work IS done, so tool-chasing nudges would only make her
+                # announce a search she doesn't need.
+                prefetched = bool(quotes or news or wx)
+                if self.agent and nudged < 2 and not prefetched:
                     spoken_txt = _strip_tool_calls(full)
                     searched = any(c in ("web_search", "fetch_page")
                                    for c in round_tools)
@@ -1224,7 +1267,7 @@ class TextPipelineEngine(DialogueEngine):
                 if nudge:
                     nudged += 1
                     round_temp = 0.2   # near-greedy: protocol, not personality
-                    print("[ nudge: action requested, no tool call ]")
+                    print(f"[ nudge: {nudge.split('.')[0][:48]}… ]")
                     self.state.add_system(nudge)
                     continue
                 break

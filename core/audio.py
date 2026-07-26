@@ -189,6 +189,9 @@ class Microphone:
         # sentences still endpoint fast at silence_ms_to_end.
         self.continuation_silence_ms = a.get("continuation_silence_ms", 1800)
         self.min_speech_ms = a.get("min_speech_ms", 250)
+        # How much audio to keep from BEFORE speech is detected (see the
+        # pre-roll note in listen_utterance). 300 ms covers the detector lag.
+        self.preroll_ms = a.get("preroll_ms", 300)
         # Hard cap on a single utterance — if continuous noise/echo keeps the
         # VAD triggered, end the turn anyway instead of hanging forever (the
         # "doesn't respond after the first turn" symptom on open speakers).
@@ -342,6 +345,12 @@ class Microphone:
         collected = []
         in_speech = False
         trailing_silence = 0
+        # Pre-roll: speech detection is inherently late (energy gate + silero's
+        # 512-sample window + debounce ≈ 100-300 ms), so the FIRST words were
+        # being thrown away. Keep a rolling tail and prepend it when speech
+        # starts, exactly like a broadcast pre-roll buffer.
+        preroll_len = max(1, int(self.preroll_ms / self.frame_ms))
+        preroll = collections.deque(maxlen=preroll_len)
         limit = silence_frames_to_end   # current endpoint threshold (may extend)
         checked = False                 # endpoint_check is one-shot per pause
         wait_start = time.time()
@@ -372,14 +381,18 @@ class Microphone:
             if not in_speech:
                 if speaking:
                     in_speech = True
-                    collected = [frame]
+                    # Recover the audio captured just BEFORE detection fired.
+                    collected = list(preroll) + [frame]
+                    preroll.clear()
                     trailing_silence = 0
                     limit = silence_frames_to_end
                     checked = False
                     if on_frame is not None:
-                        try: on_frame(frame)
-                        except Exception: pass
-                # else: keep waiting for speech to begin
+                        for f in collected:
+                            try: on_frame(f)
+                            except Exception: pass
+                else:
+                    preroll.append(frame)   # keep the last preroll_ms of audio
             else:
                 collected.append(frame)
                 if on_frame is not None:
