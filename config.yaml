@@ -164,6 +164,18 @@ agent:
   vision:
     model: mlx-community/Qwen2-VL-2B-Instruct-4bit   # local VLM for see_screen
     max_tokens: 160
+  # A8: MYRA operating the screen/browser. OFF by default — this is the most
+  # powerful capability in the system. Model asks once (start_control), then
+  # works inside a BOUNDED session: step budget, timeout, per-action security
+  # screens, full audit, instant 'stop'. Hard limits no confirmation can
+  # unlock: password managers/Keychain/System Settings/Terminal, typing
+  # secrets, non-http(s)/localhost/raw-IP URLs, and completing any payment.
+  # Requires macOS Accessibility + Automation permission.
+  control:
+    enabled: false
+    browser: Google Chrome        # or Safari
+    max_steps: 25                 # actions per session before it re-asks
+    timeout_s: 180                # wall-clock session limit
   # External MCP servers (the ecosystem — preferred over bespoke APIs).
   # Every server's tools register into the SAME gated registry: default_risk
   # confirm (spoken yes) unless explicitly relaxed, all string args scanned

@@ -310,6 +310,77 @@ def make_point_screen_tool(vision, sink) -> Tool:
     )
 
 
+# ----------------------------- A8: screen & browser control -----------------------------
+def make_control_tools(ctl) -> list:
+    """MYRA operating the machine. start_control is the ONE confirm gate the
+    user hears; inside an open session the individual actions run without
+    re-prompting (that's what makes multi-step tasks usable) — but every one
+    is still screened, budgeted, and audited, and the session self-closes."""
+
+    def start_control(goal: str) -> str:
+        return ctl.start(goal)
+
+    def stop_control() -> str:
+        return ctl.stop()
+
+    def browser_open(url: str) -> str:
+        return ctl.open_url(url)
+
+    def browser_read() -> str:
+        return ctl.read_page()
+
+    def browser_click(text: str) -> str:
+        return ctl.click_text(text)
+
+    def browser_type(text: str, into: str = "") -> str:
+        return ctl.type_text(text, into)
+
+    def app_click(app: str, element: str) -> str:
+        return ctl.app_click(app, element)
+
+    obj = lambda props, req=(): {          # noqa: E731 - tiny schema helper
+        "type": "object", "properties": props, "required": list(req)}
+
+    return [
+        Tool(spec=ToolSpec("start_control", base_risk=Risk.CONFIRM),
+             description=("Ask permission to take over the screen/browser for "
+                          "a task, then drive it step by step. REQUIRED before "
+                          "any browser_/app_ action. Say what you'll do."),
+             parameters=obj({"goal": {"type": "string"}}, ["goal"]),
+             fn=start_control),
+        Tool(spec=ToolSpec("stop_control", base_risk=Risk.ALLOW),
+             description="End the control session and stop touching the screen.",
+             parameters=obj({}), fn=stop_control),
+        Tool(spec=ToolSpec("browser_open", base_risk=Risk.ALLOW),
+             description=("Open a URL in the user's real browser (their "
+                          "logins/session). Requires an open control session."),
+             parameters=obj({"url": {"type": "string"}}, ["url"]),
+             fn=browser_open),
+        Tool(spec=ToolSpec("browser_read", base_risk=Risk.ALLOW),
+             description=("Read the current page's visible text — do this "
+                          "before clicking so you use real element names."),
+             parameters=obj({}), fn=browser_read),
+        Tool(spec=ToolSpec("browser_click", base_risk=Risk.ALLOW),
+             description=("Click a link/button by its visible text on the "
+                          "current page."),
+             parameters=obj({"text": {"type": "string"}}, ["text"]),
+             fn=browser_click),
+        Tool(spec=ToolSpec("browser_type", base_risk=Risk.ALLOW),
+             description=("Type into a form field (match by placeholder/label "
+                          "via `into`). Password fields are always refused."),
+             parameters=obj({"text": {"type": "string"},
+                             "into": {"type": "string"}}, ["text"]),
+             fn=browser_type),
+        Tool(spec=ToolSpec("app_click", base_risk=Risk.ALLOW),
+             description=("Click a named button or menu item in a native Mac "
+                          "app. Requires an open control session."),
+             parameters=obj({"app": {"type": "string"},
+                             "element": {"type": "string"}},
+                            ["app", "element"]),
+             fn=app_click),
+    ]
+
+
 # ----------------------------- Shell -----------------------------
 def make_shell_tool(policy) -> Tool:
     def run_shell(command: str) -> str:
@@ -380,6 +451,18 @@ def register_macos_tools(reg, cfg, resolve, policy, sink=None):
     for key, build in builders.items():
         if on(key, default=(key not in opt_in)):
             tool = build()
+            reg.register(tool)
+            added.append(tool.spec.name)
+
+    # A8 screen/browser control — opt-in, bounded takeover sessions.
+    ctl_cfg = cfg.section("agent", "control")
+    if ctl_cfg.get("enabled", False):
+        from .control import ControlManager
+        ctl = ControlManager(
+            browser=ctl_cfg.get("browser", "Google Chrome"),
+            max_steps=int(ctl_cfg.get("max_steps", 25)),
+            timeout_s=float(ctl_cfg.get("timeout_s", 180)))
+        for tool in make_control_tools(ctl):
             reg.register(tool)
             added.append(tool.spec.name)
     return added

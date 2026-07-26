@@ -151,6 +151,60 @@ _SHELL_DENY = [
 ]
 
 
+# Apps MYRA must never drive, even inside an approved control session.
+# Credential stores and security settings are off-limits by construction —
+# no confirmation can unlock them (same rule as the filesystem deny-zones).
+_APP_DENY = [
+    re.compile(r"keychain", re.I),
+    re.compile(r"1password|bitwarden|dashlane|lastpass|enpass|proton pass", re.I),
+    re.compile(r"system settings|system preferences", re.I),
+    re.compile(r"\bterminal\b|iterm", re.I),      # shell has its own gated tool
+    re.compile(r"activity monitor", re.I),        # can kill the kill-switch
+]
+
+# Text MYRA must never type on the user's behalf, however it was obtained.
+# Typing a secret into a field is exfiltration with extra steps.
+_SECRET_TEXT = [
+    re.compile(r"\bsk-[a-zA-Z0-9\-]{16,}"),        # API keys
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY"),
+    re.compile(r"\b(?:\d[ -]?){13,19}\b"),         # card numbers
+    re.compile(r"\b\d{3}[- ]?\d{2}[- ]?\d{4}\b"),  # SSN
+]
+
+# URL schemes/hosts that must not be driven automatically.
+_URL_DENY = [
+    re.compile(r"^(?!https?://)", re.I),           # only http(s)
+    re.compile(r"^https?://(localhost|127\.|0\.0\.0\.0|\[::1\])", re.I),
+    re.compile(r"^https?://(\d{1,3}\.){3}\d{1,3}", re.I),   # raw IPs
+    re.compile(r"^https?://[^/]*\.(local|internal)\b", re.I),
+]
+
+
+def screen_app_denied(app_name: str) -> Optional[str]:
+    """Reason string if this app must never be automated, else None."""
+    for pat in _APP_DENY:
+        if pat.search(app_name or ""):
+            return f"'{app_name}' is a protected app (credentials/security)"
+    return None
+
+
+def screen_typed_text(text: str) -> Optional[str]:
+    """Reason string if this text must never be typed, else None."""
+    for pat in _SECRET_TEXT:
+        if pat.search(text or ""):
+            return "text looks like a secret (key/card/SSN) — refusing to type it"
+    return None
+
+
+def screen_url(url: str) -> Optional[str]:
+    """Reason string if this URL must not be opened/driven, else None."""
+    u = (url or "").strip()
+    for pat in _URL_DENY:
+        if pat.search(u):
+            return f"URL not allowed for automation: {u[:60]}"
+    return None
+
+
 def screen_shell(command: str, policy: "SecurityPolicy") -> Optional[str]:
     """Return a deny-reason for a shell command, or None if it may proceed
     (still subject to CONFIRM). Catches dangerous patterns + sensitive paths."""
