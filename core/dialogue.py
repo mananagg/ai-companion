@@ -153,7 +153,8 @@ _CONTINUE_NUDGE = (
 # Stock/share-price questions must go through the stock_price tool (live
 # quotes) — web snippets gave stale, contradictory prices in live testing.
 _STOCK_QUERY = re.compile(
-    r"\b(stock|share)s?\s+(price|value|quote)|\bticker\b", re.IGNORECASE)
+    r"\b(stock|share)s?\b|\bticker\b|\btrading at\b|"
+    r"\bshare price\b|\bmarket (?:price|cap)\b", re.IGNORECASE)
 
 _STOCK_NUDGE = (
     "This is a stock-price question. Your next reply must be ONLY a "
@@ -166,9 +167,43 @@ _STOCK_NUDGE = (
 # we don't rely on model discretion — code extracts the companies, calls the
 # tool itself, injects LIVE results, and a post-check blocks any spoken
 # number that didn't come from the tool.
-_STOCK_ENTITY = re.compile(
-    r"(?:stock|share)s?\s+(?:price|value|quote)s?\s+(?:of|for)\s+(.+?)[?.!]*$",
+# Company/ticker extraction. Handles the phrasings people actually use:
+#   "stock price of X and Y" · "what's X trading at" · "how much is X stock"
+#   "price of X shares" · "AAPL stock price" · "X stock"
+_STOCK_ENTITY_PATTERNS = [
+    re.compile(r"(?:stock|share)s?\s+(?:price|value|quote)s?\s+(?:of|for)\s+"
+               r"(.+?)[?.!]*$", re.IGNORECASE),
+    re.compile(r"\bprice\s+(?:of|for)\s+(.+?)(?:\s+(?:stock|share)s?)?[?.!]*$",
+               re.IGNORECASE),
+    re.compile(r"\bhow much (?:is|are)\s+(.+?)(?:\s+(?:stock|share)s?)?[?.!]*$",
+               re.IGNORECASE),
+    re.compile(r"\b(?:is|are|was)?\s*(.+?)\s+trading at\b", re.IGNORECASE),
+    re.compile(r"^(.+?)\s+(?:stock|share)s?\b", re.IGNORECASE),
+    re.compile(r"\b(?:stock|share)s?\s+(?:price\s+)?(?:of|for)?\s*(.+?)[?.!]*$",
+               re.IGNORECASE),
+]
+
+# Filler that survives the patterns but isn't a company name.
+_STOCK_STOPWORDS = re.compile(
+    r"^(?:the|a|an|me|my|us|current|latest|today'?s?|right now|now|please|"
+    r"what'?s?|whats|is|are|it|that|this|of|for|and|give|tell|get|check)$",
     re.IGNORECASE)
+
+
+def _clean_company(raw: str) -> str:
+    # Strip leading request-verbiage ("what's", "give me", "tell me the") —
+    # the patterns can capture it when the company sits mid-sentence.
+    raw = re.sub(r"^\s*(?:what'?s?|whats|hows?|tell me|give me|show me|get me|"
+                 r"check|find|look up|can you|could you|please|i want|"
+                 r"do you know)\b[\s,]*", " ", raw or "", flags=re.IGNORECASE)
+    raw = re.sub(r"\b(current|latest|today'?s|right now|now|please|the)\b",
+                 " ", raw, flags=re.IGNORECASE)
+    raw = re.sub(r"\b(stock|share|shares|price|prices|quote|value)\b", " ",
+                 raw, flags=re.IGNORECASE)
+    return re.sub(r"\s{2,}", " ", raw).strip(" ,.?!'\"")
+
+
+_STOCK_ENTITY = _STOCK_ENTITY_PATTERNS[0]     # kept for existing tests
 
 
 def _prefetch_stock_quotes(agent, user_text: str):
@@ -176,12 +211,20 @@ def _prefetch_stock_quotes(agent, user_text: str):
     model). Returns authoritative results text, or None."""
     if agent is None or not _STOCK_QUERY.search(user_text):
         return None
-    m = _STOCK_ENTITY.search(user_text.strip())
-    if not m:
+    raw = None
+    for pat in _STOCK_ENTITY_PATTERNS:
+        m = pat.search(user_text.strip())
+        if m and _clean_company(m.group(1)):
+            raw = m.group(1)
+            break
+    if raw is None:
         return None
-    names = [n.strip() for n in re.split(r"\band\b|,|&|\bplus\b",
-                                         m.group(1), flags=re.IGNORECASE)]
-    names = [n for n in names if 1 < len(n) < 50][:4]
+    names = []
+    for part in re.split(r"\band\b|,|&|\bplus\b", raw, flags=re.IGNORECASE):
+        c = _clean_company(part)
+        if 1 < len(c) < 50 and not _STOCK_STOPWORDS.match(c):
+            names.append(c)
+    names = names[:4]
     if not names:
         return None
     lines = []
@@ -565,8 +608,8 @@ class StreamingPipelineEngine(DialogueEngine):
         self.state.end_turn(spoken)
 
     def _tick_jobs(self):
-        """Advance background work + surface finished deliverables. Runs on
-        the main (LLM-owning) thread only — see core/jobs.py scheduling."""
+        """Advance ONE round of background work. Called only from idle waits
+        (never before listening) — see core/jobs.py scheduling."""
         jobs = getattr(self.agent, "jobs", None) if self.agent else None
         if jobs is None:
             return
@@ -574,6 +617,13 @@ class StreamingPipelineEngine(DialogueEngine):
             jobs.tick(self.llm)
         except Exception as e:
             print(f"[ jobs: tick failed: {e} ]")
+        self._drain_job_news()
+
+    def _drain_job_news(self):
+        """Surface finished deliverables (cheap — no LLM work)."""
+        jobs = getattr(self.agent, "jobs", None) if self.agent else None
+        if jobs is None:
+            return
         for note in jobs.pop_announcements():
             print(f"[ job done: {note[:70]} ]")
             # Finishing work lifts her mood (A4.5 event-driven affect).
@@ -587,7 +637,10 @@ class StreamingPipelineEngine(DialogueEngine):
                 f"(one short sentence): {note}")
 
     def _one_turn(self):
-        self._tick_jobs()
+        # NOTE: jobs are ticked only during IDLE waits (below), never here —
+        # a pre-listen tick made the user wait a full LLM round before MYRA
+        # would even hear them.
+        self._drain_job_news()
         print("[ turn: listening… ]", flush=True)
         self.sink.emit({"type": "state", "value": "listening"})
         # A typed turn from the UI preempts the mic (keyboard fallback). The
@@ -604,6 +657,7 @@ class StreamingPipelineEngine(DialogueEngine):
                 # job-grinding waits don't count as 'ignored her').
                 waited = getattr(self.mic, "last_wait_s", 0.0)
                 self._quiet_accum += waited
+                self._tick_jobs()          # idle time = job time
                 due = (self.silence_checkin_s or 0) * self._silence_backoff
                 if self.silence_checkin_s and self._user_turns > 0 \
                         and self._quiet_accum >= due:
@@ -938,6 +992,7 @@ class StreamingPipelineEngine(DialogueEngine):
                 # must not claim MYRA said things that never played.
                 state["played"].append(spoken)
                 if not self.half_duplex and self._barged(barge, speak_start):
+                    print("[ barge-in: you spoke over her ]", flush=True)
                     state["interrupted"] = True
             # ensure the ring settles when the turn ends
             self.sink.emit({"type": "level", "value": 0.0})

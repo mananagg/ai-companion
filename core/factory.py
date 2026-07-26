@@ -34,11 +34,17 @@ class FallbackLLM:
     the local model instead of crashing — and says nothing about it. The
     local engine is loaded lazily so the happy path costs nothing."""
 
-    def __init__(self, primary, build_backup):
+    def __init__(self, primary, build_backup, cooldown_s: float = 300.0):
         self._primary = primary
         self._build_backup = build_backup
         self._backup = None
         self._warned = False
+        # Circuit breaker: after a failure, stop attempting the cloud for
+        # cooldown_s. Without this every turn paid a doomed HTTP round-trip
+        # before falling back — the single biggest latency regression when
+        # an account has no credits.
+        self._cooldown_s = cooldown_s
+        self._dead_until = 0.0
 
     def _fallback(self):
         if self._backup is None:
@@ -52,6 +58,11 @@ class FallbackLLM:
                 e.reset_cache()
 
     def stream(self, messages, tools=None, temperature=None):
+        import time as _t
+        if _t.time() < self._dead_until:          # breaker open — skip cloud
+            yield from self._fallback().stream(messages, tools=tools,
+                                               temperature=temperature)
+            return
         try:
             # Buffer the first chunk so a connection-time failure can still
             # be rerouted to the local model before anything is spoken.
@@ -59,9 +70,11 @@ class FallbackLLM:
                                       temperature=temperature)
             first = next(it, None)
         except Exception as e:
+            self._dead_until = _t.time() + self._cooldown_s
             if not self._warned:
                 print(f"[ llm : cloud call failed ({type(e).__name__}) — "
-                      "using local model ]")
+                      f"local model for the next {int(self._cooldown_s/60)} "
+                      "min ]")
                 self._warned = True
             yield from self._fallback().stream(messages, tools=tools,
                                                temperature=temperature)

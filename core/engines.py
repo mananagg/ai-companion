@@ -45,6 +45,32 @@ def _looks_like_whisper_hallucination(text: str) -> bool:
     return norm in _WHISPER_HALLUCINATIONS
 
 
+def _device_rate(device) -> int:
+    """Native sample rate of the output device. Playing 24 kHz into a 48 kHz
+    device makes CoreAudio resample per clip, which crackles on built-in
+    speakers — so we upsample ourselves once, cleanly."""
+    try:
+        info = sd.query_devices(device if device is not None else None,
+                                kind="output")
+        return int(info.get("default_samplerate") or 48000)
+    except Exception:
+        return 48000
+
+
+def _match_device_rate(samples: np.ndarray, sr: int, target_sr: int):
+    """Resample to the device rate (polyphase; 24k→48k is an exact 2x)."""
+    if target_sr == sr or target_sr <= 0:
+        return samples, sr
+    try:
+        from math import gcd
+        from scipy.signal import resample_poly
+        g = gcd(int(sr), int(target_sr))
+        out = resample_poly(samples, target_sr // g, sr // g)
+        return out.astype(np.float32), target_sr
+    except Exception:
+        return samples, sr
+
+
 class WhisperMLXSTT(STTEngine):
     """OpenAI Whisper large-v3-turbo via MLX (Metal-accelerated). Markedly
     more accurate than Parakeet 0.6B on proper nouns / hard words, at higher
@@ -607,7 +633,9 @@ class KokoroTTS(TTSEngine):
         # match (e.g. "AirPods") finds the right CoreAudio device even when
         # macOS hasn't auto-promoted it to the system default.
         self.output_device = resolve_device(k.get("output_device", ""), "output")
-        print(f"[ audio out: {describe_device(self.output_device, 'output')} ]")
+        self._device_sr = _device_rate(self.output_device)
+        print(f"[ audio out: {describe_device(self.output_device, 'output')} "
+              f"@{self._device_sr}Hz ]")
 
         # A1.5: optional acoustic echo cancellation. When wired, every played
         # sentence is also pushed (resampled to the AEC sample rate) into the
@@ -687,6 +715,13 @@ class KokoroTTS(TTSEngine):
             return None
         if samples is None or len(samples) == 0:
             return None
+        samples, sr = _match_device_rate(samples, sr, self._device_sr)
+        n = min(int(sr * 0.008), len(samples) // 4)
+        if n > 0:                       # 8 ms edge fades kill boundary clicks
+            ramp = np.linspace(0.0, 1.0, n, dtype=np.float32)
+            samples = samples.copy()
+            samples[:n] *= ramp
+            samples[-n:] *= ramp[::-1]
         return (samples, sr)
 
     def play_audio(self, audio, barge_in: threading.Event) -> None:
@@ -698,7 +733,7 @@ class KokoroTTS(TTSEngine):
         if self.aec is not None:
             ref = self._resample_for_aec(samples, int(sr))
             self.aec.feed_reference(ref)
-        sd.play(samples, sr, device=self.output_device)
+        sd.play(samples, sr, device=self.output_device, latency="high")
         # Poll for barge-in. Using duration as the loop bound avoids depending
         # on sd.get_stream() which behaves differently across versions.
         duration = len(samples) / float(sr)
@@ -778,8 +813,9 @@ class ElevenLabsTTS(TTSEngine):
         self.voice_id = e.get("voice_id", "EXAVITQu4vr4xnSDxMaL")  # 'Sarah'
         self.model_id = e.get("model", "eleven_flash_v2_5")        # low latency
         self.output_device = resolve_device(e.get("output_device", ""), "output")
+        self._device_sr = _device_rate(self.output_device)
         print(f"[ audio out: {describe_device(self.output_device, 'output')} "
-              f"(elevenlabs voice={self.voice_id[:8]}…) ]")
+              f"@{self._device_sr}Hz (elevenlabs voice={self.voice_id[:8]}…) ]")
         self.aec = aec
 
     def synth(self, text: str, speed: float = None,
@@ -805,14 +841,17 @@ class ElevenLabsTTS(TTSEngine):
             samples = np.frombuffer(r.content, dtype=np.int16).astype(np.float32) / 32768.0
             if not len(samples):
                 return None
+            samples, out_sr = _match_device_rate(samples, 24000,
+                                                 self._device_sr)
             # 8ms edge fades: per-sentence clips through repeated sd.play
             # calls click/crackle at the boundaries on built-in speakers.
-            n = min(192, len(samples) // 4)
+            n = min(int(out_sr * 0.008), len(samples) // 4)
             if n > 0:
                 ramp = np.linspace(0.0, 1.0, n, dtype=np.float32)
+                samples = samples.copy()
                 samples[:n] *= ramp
                 samples[-n:] *= ramp[::-1]
-            return (samples, 24000)
+            return (samples, out_sr)
         except Exception as e:
             print(f"[ tts: elevenlabs failed ({e}) ]")
             return None
