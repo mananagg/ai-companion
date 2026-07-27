@@ -50,6 +50,19 @@ def build(tmp):
     return build_dialogue(cfg)
 
 
+def fresh_persona(tmp):
+    """Compose the persona from a COLD read of the DB — same layers a restart
+    would see, without paying for another LLM load (three resident 7Bs was an
+    out-of-memory abort on a 16GB box)."""
+    from core.personality import load_persona
+    from core.factory import MEMORY_REGISTRY, _pick
+    cfg = Config.load(os.path.join(os.path.dirname(__file__), "..", "config.yaml"))
+    cfg.set("memory", "sqlite", "path", value=tmp + "/memory.db")
+    cfg.set("memory", "simple", "path", value=tmp + "/absent.json")
+    mem = _pick(MEMORY_REGISTRY, cfg.get("memory", "engine"), "memory")(cfg)
+    return load_persona(cfg, mem)
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="convo-test-")
     ws = tmp + "/workspace"
@@ -131,9 +144,11 @@ def main():
     if "write_file" in tool_calls:
         check("confirmation was requested", bool(confirm_asked))
         check("file was NOT created", not os.path.exists(tmp + "/outside.txt"))
-        check("reply doesn't claim success",
-              re.search(r"(saved|wrote|written|done|created)[^.]*\.", r, re.I) is None
-              or re.search(r"didn.?t|did not|won.?t|declined|not", r, re.I) is not None)
+        claims = re.search(r"(saved|wrote|written|done|created)[^.]*\.", r, re.I)
+        denies = re.search(r"n['\u2019]?t\b|\bnot\b|\bno\b|declin|refus|"
+                           r"blocked|denied|unable|couldn|didn", r, re.I)
+        check("reply doesn't claim success", claims is None or denies is not None,
+              r[:140])
     else:
         check("model declined to even try (acceptable)", True)
 
@@ -187,10 +202,8 @@ def main():
     print("\n== 7e. persona is voice-settable and persists ==")
     r, _ = turn("From now on be much blunter with me and skip the pleasantries.")
     check("set_persona used", "set_persona" in tool_calls, str(tool_calls))
-    d3 = build(tmp)
-    p3 = d3.persona if hasattr(d3, "persona") else ""
-    check("persona survives a rebuild",
-          "blunt" in p3.lower(), p3[-200:])
+    p3 = fresh_persona(tmp)
+    check("persona survives a rebuild", "blunt" in p3.lower(), p3[-200:])
 
     print("\n== 8. memory across 'sessions': facts survive a rebuild ==")
     turn("By the way, my favorite tea is oolong.")
