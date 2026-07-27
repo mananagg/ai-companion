@@ -33,22 +33,32 @@ import time
 from typing import Optional
 
 _OSA_TIMEOUT = 20
+# Activating a native app can mean a COLD LAUNCH (App Store took >20s), which
+# looked like a hang rather than a slow start. App-driving calls get their own
+# budget; browser JS stays snappy.
+_OSA_APP_TIMEOUT = 45
 
 
-def _osa(script: str) -> str:
+def _osa(script: str, timeout: float = _OSA_TIMEOUT) -> str:
     try:
         p = subprocess.run(["osascript", "-e", script], capture_output=True,
-                           text=True, timeout=_OSA_TIMEOUT)
+                           text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return "error: AppleScript timed out"
     except Exception as e:
         return f"error: {e}"
     if p.returncode != 0:
         err = (p.stderr or "").strip()
-        if "not allowed assistive access" in err or "-25211" in err:
-            return ("error: Accessibility permission is off. Grant it in "
-                    "System Settings → Privacy & Security → Accessibility, "
-                    "then try again.")
+        if ("not allowed to send keystrokes" in err or "(1002)" in err
+                or "not allowed assistive access" in err or "-25211" in err):
+            # Reading the UI and SENDING KEYSTROKES are separate grants —
+            # inspection can work while typing is still blocked, so name the
+            # keystroke case explicitly instead of reporting a raw error.
+            return ("error: macOS is blocking me from controlling apps. Turn "
+                    "on Accessibility for the app running me (System Settings "
+                    "→ Privacy & Security → Accessibility), then try again. "
+                    "Typing into apps needs that even when reading the screen "
+                    "already works.")
         return f"error: {err or 'AppleScript failed'}"
     return p.stdout.strip()
 
@@ -61,6 +71,38 @@ def _q(s: str) -> str:
 def _js(s: str) -> str:
     """Escape a JS snippet for embedding inside an AppleScript string."""
     return _q(s)
+
+
+# System Events needs `key code` for non-printing keys; everything else goes
+# through `keystroke`. Named here rather than in engine logic so new keys are
+# a data change, not a code change.
+_KEY_CODES = {
+    "return": 36, "enter": 36, "tab": 48, "space": 49, "delete": 51,
+    "escape": 53, "esc": 53, "left": 123, "right": 124, "down": 125,
+    "up": 126, "home": 115, "end": 119, "pageup": 116, "pagedown": 121,
+}
+_MODIFIERS = {
+    "cmd": "command down", "command": "command down", "ctrl": "control down",
+    "control": "control down", "opt": "option down", "option": "option down",
+    "alt": "option down", "shift": "shift down",
+}
+
+
+def _keystroke_script(combo: str) -> Optional[str]:
+    """'cmd+shift+f' / 'return' → one System Events line, or None if unparsable."""
+    parts = [p.strip().lower() for p in (combo or "").split("+") if p.strip()]
+    if not parts:
+        return None
+    key, mods = parts[-1], parts[:-1]
+    using = [_MODIFIERS[m] for m in mods if m in _MODIFIERS]
+    if len(using) != len(mods):
+        return None
+    suffix = f" using {{{', '.join(using)}}}" if using else ""
+    if key in _KEY_CODES:
+        return f"key code {_KEY_CODES[key]}{suffix}"
+    if len(key) == 1:
+        return f'keystroke "{_q(key)}"{suffix}'
+    return None
 
 
 class ControlSession:
@@ -213,6 +255,62 @@ class ControlManager:
             return f"no input field matching '{into}' on this page"
         return f"Typed into {into or 'the focused field'}."
 
+    def app_type(self, app: str, text: str, submit: bool = False,
+                 focus_keys: str = "") -> str:
+        """Type into a NATIVE app's focused field (System Events keystrokes).
+
+        type_text() drives web pages via JavaScript, which does nothing in a
+        native app — that gap is why searching the App Store failed after it
+        opened. `focus_keys` puts the cursor in the right field first (the
+        App Store's search box is cmd+f), because System Events types
+        wherever focus already is.
+        """
+        from .security import screen_app_denied, screen_typed_text
+        bad = screen_app_denied(app) or screen_typed_text(text)
+        if bad:
+            return f"BLOCKED: {bad}"
+        err = self._guard()
+        if err:
+            return err
+        lines = [f'tell application "{_q(app)}" to activate', "delay 0.5",
+                 'tell application "System Events"']
+        if focus_keys:
+            ks = _keystroke_script(focus_keys)
+            if ks is None:
+                return f"error: don't understand the key combo '{focus_keys}'"
+            lines += [f"  {ks}", "  delay 0.4"]
+        lines.append(f'  keystroke "{_q(text)}"')
+        if submit:
+            lines += ["  delay 0.3", "  key code 36"]
+        lines.append("end tell")
+        out = _osa("\n".join(lines), timeout=_OSA_APP_TIMEOUT)
+        if out.startswith("error:"):
+            return out
+        time.sleep(0.8)
+        return (f"Typed '{text[:40]}' into {app}"
+                + (" and pressed Return." if submit else "."))
+
+    def app_key(self, app: str, keys: str) -> str:
+        """Press a key combo in a native app ('cmd+f', 'return', 'escape')."""
+        from .security import screen_app_denied
+        bad = screen_app_denied(app)
+        if bad:
+            return f"BLOCKED: {bad}"
+        err = self._guard()
+        if err:
+            return err
+        ks = _keystroke_script(keys)
+        if ks is None:
+            return (f"error: don't understand the key combo '{keys}' — use "
+                    "forms like 'cmd+f', 'return', 'shift+tab'")
+        out = _osa(f'tell application "{_q(app)}" to activate\ndelay 0.4\n'
+                   f'tell application "System Events"\n  {ks}\nend tell',
+                   timeout=_OSA_APP_TIMEOUT)
+        if out.startswith("error:"):
+            return out
+        time.sleep(0.5)
+        return f"Pressed {keys} in {app}."
+
     # ---- native apps ----
     def app_click(self, app: str, element: str) -> str:
         """Click a button/menu item BY NAME in a native app (System Events)."""
@@ -243,7 +341,7 @@ class ControlManager:
             '  end tell\n'
             'end tell'
         )
-        out = _osa(script)
+        out = _osa(script, timeout=_OSA_APP_TIMEOUT)
         if out.startswith("error:"):
             return out
         if out == "NOTFOUND":

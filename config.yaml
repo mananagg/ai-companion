@@ -125,6 +125,19 @@ audio:
 # zones (keychain, ssh, browser data, password managers — enforced in
 # core/security.py, NOT trusted to the model), capability allowlist below,
 # confirm-before-harm via spoken yes, tamper-evident audit log.
+# ----------------------------- PERSONA -----------------------------
+# Layered: persona.md (the soul, always on) + a preset style + whatever the
+# user sets by voice + what she learns about them. Presets are just files in
+# personas/ — drop in a new .md and it's selectable, no code change.
+# Available now: assistant, coach, friend, machine, partner.
+persona:
+  core: persona.md
+  dir: personas
+  preset: friend               # "" for the core soul alone
+  user_settable: true          # let her change her own style when asked out loud
+  self_learning: true          # let her record how this user likes to be talked to
+
+
 agent:
   enabled: true
   workspace: ~/.ai-companion/workspace   # the agent's sandbox; writes here run freely
@@ -175,7 +188,9 @@ agent:
   # secrets, non-http(s)/localhost/raw-IP URLs, and completing any payment.
   # Requires macOS Accessibility + Automation permission.
   control:
-    enabled: false
+    enabled: true                 # screen/browser takeover, still gated: one
+                                  # spoken confirm opens a bounded session
+                                  # (step budget + timeout + per-action screen)
     browser: Google Chrome        # or Safari
     max_steps: 25                 # actions per session before it re-asks
     timeout_s: 180                # wall-clock session limit

@@ -473,6 +473,62 @@ def make_feedback_tool() -> Tool:
     )
 
 
+# ----------------------------- persona -----------------------------
+def make_persona_tools(memory, cfg) -> list:
+    """Voice control over who she is. Gated by config so a deployment can
+    ship a fixed personality (kiosk, kids' mode) by turning these off."""
+    from .personality import (available_presets, learn_style, load_persona,
+                              set_custom_persona)
+    out = []
+    persona_dir = cfg.get("persona", "dir", default="personas")
+
+    def set_persona(description: str) -> str:
+        r = set_custom_persona(memory, description)
+        # The system prompt is rebuilt per turn from these layers, so the
+        # change is live on her very next reply — no restart.
+        return r + " (in effect from your next reply — acknowledge it in the NEW style)"
+
+    def list_personas() -> str:
+        names = available_presets(persona_dir)
+        return ("Preset styles available: " + ", ".join(names) +
+                ". They can also just describe one in their own words."
+                ) if names else "No preset styles are installed."
+
+    def note_about_user_style(note: str) -> str:
+        return learn_style(memory, note)
+
+    if cfg.get("persona", "user_settable", default=True):
+        out.append(Tool(
+            spec=ToolSpec("set_persona", base_risk=Risk.ALLOW),
+            description=(
+                "Change how you come across, when the user asks you to be "
+                "different — 'be more sarcastic', 'stop being so formal', "
+                "'act like a coach'. Persists across restarts. Record their "
+                "instruction in their own words."),
+            parameters={"type": "object", "properties": {
+                "description": {"type": "string",
+                                "description": "the style they asked for"}},
+                "required": ["description"]},
+            fn=set_persona))
+        out.append(Tool(
+            spec=ToolSpec("list_personas", base_risk=Risk.ALLOW),
+            description="List the preset personality styles you can take on.",
+            parameters={"type": "object", "properties": {}}, fn=list_personas))
+    if cfg.get("persona", "self_learning", default=True):
+        out.append(Tool(
+            spec=ToolSpec("note_about_user_style", base_risk=Risk.ALLOW),
+            description=(
+                "Record something durable about how THIS user likes to be "
+                "talked to, when they tell you or you clearly get it wrong "
+                "— 'they hate being asked follow-up questions', 'prefers "
+                "short answers in the morning'. Only record what they "
+                "actually expressed; never guess at their personality."),
+            parameters={"type": "object", "properties": {
+                "note": {"type": "string"}}, "required": ["note"]},
+            fn=note_about_user_style))
+    return out
+
+
 # ----------------------------- finance -----------------------------
 def make_stock_price_tool() -> Tool:
     def _live_price_lookup(query: str):

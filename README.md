@@ -37,6 +37,16 @@ is twitchy on speakers). All behavior is config-driven:
   awareness + on-screen pointing (opt-in), any MCP server you add. Every
   action passes a security cage: hard denylist on secrets/credentials,
   confirm-before-harm by voice, tamper-evident audit log.
+- **Operate the machine** — open sites and apps, drive the browser (your real
+  one, with your logins), search and click inside native apps. Takeover is a
+  bounded session: one spoken confirm, a step budget, a timeout, and every
+  action still screened. Needs macOS **Accessibility** permission for the app
+  running her (System Settings → Privacy & Security → Accessibility) —
+  reading the screen and *typing into apps* are separate grants.
+- **Be someone** — personality is layered: `persona.md` is the fixed soul,
+  `personas/*.md` are swappable styles (`persona.preset` in config), and she
+  adapts on top of that. Tell her "be blunter" or "act like a coach" out loud
+  and it persists across restarts. New personalities are just new `.md` files.
 - **Give feedback** — tell her "feedback: …" and it lands in
   `~/.ai-companion/feedback.md`. Beta testers: please send that file back.
 
@@ -46,9 +56,11 @@ is twitchy on speakers). All behavior is config-driven:
   optional: `export ELEVENLABS_API_KEY=…` + `tts.engine: elevenlabs` — only
   the reply text leaves the device) but no open local model does it real-time
   on M-series yet ([measurements](experiments/csm/README.md)).
-- **The 7B brain** occasionally slips into assistant-isms; guardrail nudges
-  catch most. A dedicated fine-tune is on the roadmap (the data flywheel for
-  it is already running).
+- **The brain is cloud by default** (Claude Sonnet 5, ~2s turns); the local 7B
+  is the offline fallback and is noticeably weaker at choosing among many
+  tools. Only conversation context goes up — memory stays on your machine.
+  Anything that must be exact (prices, weather, headlines) is fetched by code
+  before the model speaks, so it phrases facts rather than recalling them.
 - **STT mishears names**; spelling it out ("M-A-N-A-N") corrects her durably.
 - Needs Xcode to run the ring UI today (DMG packaging is next).
 

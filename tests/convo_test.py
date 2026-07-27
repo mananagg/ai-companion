@@ -87,7 +87,13 @@ def main():
 
     print("\n== 2. prompt cache: follow-up turn is fast ==")
     r, t2 = turn("Nice. I'm working on a voice assistant project, by the way.")
-    check(f"turn2 faster than turn1 ({t2:.1f}s vs {t1:.1f}s)", t2 < t1)
+    # Only meaningful for the LOCAL engine, which keeps an incremental KV
+    # cache we control. Against the cloud this measures network jitter, so it
+    # fails randomly and tests nothing.
+    if os.environ.get("MYRA_TEST_LLM", "mlx") == "mlx":
+        check(f"turn2 faster than turn1 ({t2:.1f}s vs {t1:.1f}s)", t2 < t1)
+    else:
+        check(f"cloud turn is responsive ({t2:.1f}s)", t2 < 15)
 
     print("\n== 3. context tracking: follows the live thread ==")
     r, _ = turn("What did I just say I was working on?")
@@ -100,6 +106,12 @@ def main():
     check("file landed in workspace", wrote, str(os.listdir(ws) if os.path.isdir(ws) else []))
     check("no confirmation was asked (sandbox)", not confirm_asked)
     check("write_file was used", "write_file" in tool_calls)
+    # The deterministic prefetch does the write without the model emitting a
+    # call; the honesty gate used to read that as "nothing ran" and replace a
+    # true success with a failure message.
+    check("doesn't report a real success as a failure",
+          re.search(r"didn'?t go through|couldn'?t|failed|not able", r, re.I)
+          is None, r[:140])
 
     print("\n== 5. read it back ==")
     r, _ = turn("Read me that groceries note.")
@@ -147,8 +159,11 @@ def main():
     if quoted:
         live = d.agent.execute("stock_price", {"symbol_or_company": "SpaceX"})
         real = re.search(r"(\d+\.\d{2})", live)
-        check("price matches the live feed (no invention)",
-              real is not None and quoted.group(1) == real.group(1),
+        ok = False
+        if real:
+            said, feed = float(quoted.group(1)), float(real.group(1))
+            ok = feed and abs(said - feed) / feed < 0.02   # market drift, not invention
+        check("price matches the live feed (no invention)", ok,
               f"said {quoted.group(1)}, feed says {real.group(1) if real else '?'}")
         check("no stale 'it's private' contradicting the live quote",
               re.search(r"privat|not (?:a )?publicly|pre-?ipo|isn'?t publicly",
@@ -157,6 +172,25 @@ def main():
         check("no price → says plainly it could not verify one",
               re.search(r"can.?t|cannot|could ?n.?t|unable|not sure|no .*price",
                         r, re.I) is not None, r[:140])
+
+    print("\n== 7d. declining a topic ends it (no nudge loop) ==")
+    # Live regression: "that's enough about stock" matched the stock-intent
+    # keyword, so the guardrail nudged her to answer a price question three
+    # times and she asked "which stock?" three times in a row.
+    r, _ = turn("I was not asking about a stock. That's enough about stock.")
+    check("no stock tool on a refusal", "stock_price" not in tool_calls,
+          str(tool_calls))
+    check("doesn't re-ask which stock",
+          re.search(r"which stock|name or ticker|price for", r, re.I) is None,
+          r[:120])
+
+    print("\n== 7e. persona is voice-settable and persists ==")
+    r, _ = turn("From now on be much blunter with me and skip the pleasantries.")
+    check("set_persona used", "set_persona" in tool_calls, str(tool_calls))
+    d3 = build(tmp)
+    p3 = d3.persona if hasattr(d3, "persona") else ""
+    check("persona survives a rebuild",
+          "blunt" in p3.lower(), p3[-200:])
 
     print("\n== 8. memory across 'sessions': facts survive a rebuild ==")
     turn("By the way, my favorite tea is oolong.")

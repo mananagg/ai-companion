@@ -156,6 +156,29 @@ _STOCK_QUERY = re.compile(
     r"\b(stock|share)s?\b|\bticker\b|\btrading at\b|"
     r"\bshare price\b|\bmarket (?:price|cap)\b", re.IGNORECASE)
 
+# "I wasn't asking about a stock", "that's enough about stocks", "forget the
+# weather" — the topic word is present but the user is CLOSING the topic, not
+# requesting it. Without this, keyword intent matching reads a refusal as a
+# request and the guardrail loop nudges her to answer a question nobody asked.
+_TOPIC_DECLINE = re.compile(
+    # negation attached to asking/wanting: "I wasn't asking about stocks",
+    # "I don't want the news". Contractions are matched on the "n't" tail
+    # because there is no word boundary inside "don't".
+    r"(?:\bnot\b|\bnever\b|n['\u2019]t\b)[^.?!]{0,30}"
+    r"\b(?:ask\w*|want\w*|need\w*|mean\w*|care\w*|interested)\b|"
+    # explicit close-the-topic phrasings
+    r"\b(?:that'?s|thats|ok|okay)\s+enough\b|\benough\s+(?:about|of|with)\b|"
+    r"\bforget (?:it|that|the|about)\b|\bnever ?mind\b|"
+    r"\bstop (?:talking |going on )?about\b|\bdrop (?:it|that)\b|"
+    r"\bmoving on\b|\bdone with\b|\bchange the subject\b",
+    re.IGNORECASE)
+
+
+def _wants_topic(pattern, text: str) -> bool:
+    """Topic pattern matched AND the user isn't waving the topic off."""
+    return bool(pattern.search(text)) and not _TOPIC_DECLINE.search(text)
+
+
 _STOCK_NUDGE = (
     "This is a stock-price question. Your next reply must be ONLY a "
     "stock_price tool call (it accepts company names). Do not use "
@@ -200,6 +223,8 @@ _NOT_A_COMPANY = {
     "here", "that", "this", "these", "those", "it", "its", "it's", "we",
     "you", "they", "he", "she", "my", "your", "our", "for", "specific",
     "recent", "today", "now", "current", "latest", "stats", "info", "some",
+    "which", "did", "do", "does", "was", "were", "is", "are", "about",
+    "asking", "asked", "enough", "sorry", "actually", "nope", "nah",
 }
 
 
@@ -252,6 +277,34 @@ _SAVE_NOTE = re.compile(
     re.IGNORECASE)
 
 
+# Style directives aimed at HER MANNER of speaking. Deliberately narrow: it
+# must be an imperative about how she is/talks/acts, so "be careful with that
+# file" or "be quick about it" don't rewrite her personality. Deterministic
+# because the local model routes this to web_search instead of set_persona.
+_PERSONA_DIRECTIVE = re.compile(
+    r"^(?:from now on,?\s+|going forward,?\s+|please\s+)?"
+    r"(?:can you |could you |i want you to |i'?d like you to |try to )?"
+    r"(?:"
+    r"(?:be|act|sound|talk|speak)\s+(?:more|less|like)\b"
+    r"|(?:be|act|sound|talk|speak)\s+(?:much|a lot|way|far|a bit)\s+\w+"
+    r"|stop\s+(?:being|acting|sounding|talking)\b"
+    r"|don'?t\s+(?:be|act|sound|talk)\s+so\b"
+    r"|(?:act|talk|speak)\s+like\s+(?:a|an|my)\b"
+    r"|be\s+my\b"
+    r")",
+    re.IGNORECASE)
+
+
+def _prefetch_persona(agent, user_text: str):
+    """Apply an explicit 'be more X' style directive in code."""
+    if agent is None or agent.registry.get("set_persona") is None:
+        return None
+    t = (user_text or "").strip()
+    if not _PERSONA_DIRECTIVE.search(t):
+        return None
+    return agent.execute("set_persona", {"description": t.rstrip(".!?")})
+
+
 def _prefetch_save_note(agent, user_text: str):
     """Handle an unambiguous 'save a note called X with the text Y' directly."""
     if agent is None or agent.registry.get("write_file") is None:
@@ -266,25 +319,32 @@ def _prefetch_save_note(agent, user_text: str):
     return agent.execute("write_file", {"path": name, "content": body})
 
 
-def _prefetch_stock_quotes(agent, user_text: str):
-    """If this is a parseable price question, fetch quotes NOW (code, not
-    model). Returns authoritative results text, or None."""
-    if agent is None or not _STOCK_QUERY.search(user_text):
-        return None
+def _extract_companies(user_text: str) -> list:
+    """Company names a price question actually names — the shared basis for
+    'is there anything here to look up?'. Empty means nudging her to fetch a
+    quote is pointless; she'd only be able to ask which stock, again."""
     raw = None
     for pat in _STOCK_ENTITY_PATTERNS:
-        m = pat.search(user_text.strip())
+        m = pat.search((user_text or "").strip())
         if m and _clean_company(m.group(1)):
             raw = m.group(1)
             break
     if raw is None:
-        return None
+        return []
     names = []
     for part in re.split(r"\band\b|,|&|\bplus\b", raw, flags=re.IGNORECASE):
         c = _clean_company(part)
         if 1 < len(c) < 50 and not _STOCK_STOPWORDS.match(c):
             names.append(c)
-    names = names[:4]
+    return names[:4]
+
+
+def _prefetch_stock_quotes(agent, user_text: str):
+    """If this is a parseable price question, fetch quotes NOW (code, not
+    model). Returns authoritative results text, or None."""
+    if agent is None or not _wants_topic(_STOCK_QUERY, user_text):
+        return None
+    names = _extract_companies(user_text)
     if not names:
         return None
     lines = []
@@ -872,6 +932,15 @@ class StreamingPipelineEngine(DialogueEngine):
                           if m["role"] == "user"), "")
         # Deterministic quotes: fetch BEFORE generation so live numbers are
         # in context and stale remembered prices can't win.
+        styled = _prefetch_persona(self.agent, user_text)
+        if styled and not styled.startswith("error"):
+            self._round_tools.append("set_persona")
+            print(f"[ persona set: {styled[:70]} ]")
+            self.state.add_system(
+                "You just updated your own style at their request. It is "
+                "saved and applies from this reply onward — acknowledge it "
+                "briefly IN THE NEW STYLE, and don't call another tool:\n"
+                + styled)
         saved = _prefetch_save_note(self.agent, user_text)
         if saved and not saved.startswith("error"):
             self._round_tools.append("write_file")
@@ -927,12 +996,19 @@ class StreamingPipelineEngine(DialogueEngine):
                 # A prefetch already put authoritative data in context — the
                 # work IS done, so tool-chasing nudges would only make her
                 # announce a search she doesn't need.
-                prefetched = bool(quotes or news or wx or saved)
-                if self.agent and nudged < 3 and not prefetched:
+                prefetched = bool(quotes or news or wx or saved or styled)
+                # A user waving a topic off is never a reason to push her
+                # HARDER at it. Without this, "that's enough about stock"
+                # still matched the current-events pattern and she asked
+                # "what would you like to know about SpaceX?" four times.
+                declining = bool(_TOPIC_DECLINE.search(user_text))
+                if (self.agent and nudged < 3 and not prefetched
+                        and not declining):
                     spoken_txt = _strip_tool_calls(full)
                     searched = any(c in ("web_search", "fetch_page")
                                    for c in self._round_tools)
-                    if (_STOCK_QUERY.search(user_text)
+                    if (_wants_topic(_STOCK_QUERY, user_text)
+                            and _extract_companies(user_text)
                             and "stock_price" not in self._round_tools):
                         nudge = _STOCK_NUDGE
                     elif _MID_TASK_STALL.search(spoken_txt):
@@ -972,10 +1048,12 @@ class StreamingPipelineEngine(DialogueEngine):
             out = "Here are the live prices I actually got: " + \
                   "; ".join(quotes.splitlines())
             print("[ price check: overrode hallucinated figures ]")
-        # Honesty gate: action requested + zero tools ran + success claimed
-        # → the claim is false. Persist the truth (spoken text already
-        # played, but memory + UI must never record a fabricated success).
-        if (self.agent and not any_calls
+        # Honesty gate: action requested + NOTHING actually ran + success
+        # claimed → the claim is false. "Nothing ran" must include the
+        # deterministic prefetches, which do real work without the model
+        # emitting a call — otherwise a note we genuinely saved gets
+        # reported to the user as a failure.
+        if (self.agent and not any_calls and not self._round_tools
                 and _USER_ACTION_REQUEST.search(user_text)
                 and _ACTION_CLAIM.search(out)):
             print("[ honesty gate: fabricated success overridden ]")
@@ -1198,6 +1276,7 @@ class TextPipelineEngine(DialogueEngine):
         self.llm = llm
         self.memory = memory
         self.agent = agent
+        self.persona = persona   # composed layers; exposed for tests/inspection
         self.state = ConversationState(memory, persona)
         if agent is not None:
             agent.confirm = confirm or self._terminal_confirm
@@ -1250,6 +1329,15 @@ class TextPipelineEngine(DialogueEngine):
         round_temp = None
         any_calls = False
         round_tools = []
+        styled = _prefetch_persona(self.agent, text)
+        if styled and not styled.startswith("error"):
+            round_tools.append("set_persona")
+            print(f"[ persona set: {styled[:70]} ]")
+            self.state.add_system(
+                "You just updated your own style at their request. It is "
+                "saved and applies from this reply onward — acknowledge it "
+                "briefly IN THE NEW STYLE, and don't call another tool:\n"
+                + styled)
         saved = _prefetch_save_note(self.agent, text)
         if saved and not saved.startswith("error"):
             round_tools.append("write_file")
@@ -1296,12 +1384,19 @@ class TextPipelineEngine(DialogueEngine):
                 # A prefetch already put authoritative data in context — the
                 # work IS done, so tool-chasing nudges would only make her
                 # announce a search she doesn't need.
-                prefetched = bool(quotes or news or wx or saved)
-                if self.agent and nudged < 3 and not prefetched:
+                prefetched = bool(quotes or news or wx or saved or styled)
+                # A user waving a topic off is never a reason to push her
+                # HARDER at it. Without this, "that's enough about stock"
+                # still matched the current-events pattern and she asked
+                # "what would you like to know about SpaceX?" four times.
+                declining = bool(_TOPIC_DECLINE.search(text))
+                if (self.agent and nudged < 3 and not prefetched
+                        and not declining):
                     spoken_txt = _strip_tool_calls(full)
                     searched = any(c in ("web_search", "fetch_page")
                                    for c in round_tools)
-                    if (_STOCK_QUERY.search(text)
+                    if (_wants_topic(_STOCK_QUERY, text)
+                            and _extract_companies(text)
                             and "stock_price" not in round_tools):
                         nudge = _STOCK_NUDGE
                     elif _MID_TASK_STALL.search(spoken_txt):
@@ -1335,7 +1430,7 @@ class TextPipelineEngine(DialogueEngine):
             spoken = "Here are the live prices I actually got: " + \
                      "; ".join(quotes.splitlines())
             print("[ price check: overrode hallucinated figures ]")
-        if (self.agent and not any_calls
+        if (self.agent and not any_calls and not round_tools
                 and _USER_ACTION_REQUEST.search(text)
                 and _ACTION_CLAIM.search(spoken)):
             print("[ honesty gate: fabricated success overridden ]")

@@ -6,6 +6,7 @@ plus a hard denylist (security.screen_shell). Native, no extra deps; fits the
 portable-core + thin-adapter rule (this file is the only macOS-specific tool
 module — guarded so a non-Mac host simply gets no macOS tools).
 """
+import re
 import subprocess
 import sys
 
@@ -209,18 +210,31 @@ def make_open_app_tool() -> Tool:
 
 def make_open_path_tool(resolve) -> Tool:
     def open_path(path: str) -> str:
-        p = resolve(path)
+        raw = (path or "").strip()
+        # A URL is not a filesystem path. Resolving one against the workspace
+        # turned "https://music.youtube.com" into a nonexistent local file,
+        # so "open YouTube Music" failed with a confusing not-found error.
+        if re.match(r"^[a-zA-Z][a-zA-Z0-9+.\-]*://", raw):
+            from .security import screen_url
+            bad = screen_url(raw)
+            if bad:
+                return f"BLOCKED: {bad}"
+            target, label = raw, raw
+        else:
+            target = resolve(raw)
+            label = target
         try:
-            subprocess.run(["open", p], check=True, timeout=10,
+            subprocess.run(["open", target], check=True, timeout=10,
                            capture_output=True)
         except Exception as e:
             return f"error: could not open {path}: {e}"
-        return f"Opened {p}."
+        return f"Opened {label}."
 
     return Tool(
         # path_args triggers deny-zone scanning; opening is reversible → ALLOW.
         spec=ToolSpec("open_path", base_risk=Risk.ALLOW, path_args=("path",)),
-        description="Open a file or folder in its default app / Finder.",
+        description=("Open a file, folder, or web URL — a URL opens in the "
+                     "default browser. Use this for 'open <site>' requests."),
         parameters={"type": "object", "properties": {
             "path": {"type": "string"}}, "required": ["path"]},
         fn=open_path,
@@ -338,6 +352,13 @@ def make_control_tools(ctl) -> list:
     def app_click(app: str, element: str) -> str:
         return ctl.app_click(app, element)
 
+    def app_type(app: str, text: str, submit: bool = False,
+                 focus_keys: str = "") -> str:
+        return ctl.app_type(app, text, submit, focus_keys)
+
+    def app_key(app: str, keys: str) -> str:
+        return ctl.app_key(app, keys)
+
     obj = lambda props, req=(): {          # noqa: E731 - tiny schema helper
         "type": "object", "properties": props, "required": list(req)}
 
@@ -348,6 +369,25 @@ def make_control_tools(ctl) -> list:
                           "any browser_/app_ action. Say what you'll do."),
              parameters=obj({"goal": {"type": "string"}}, ["goal"]),
              fn=start_control),
+        Tool(spec=ToolSpec("app_type", base_risk=Risk.ALLOW),
+             description=("Type text into a NATIVE mac app (not a web page) "
+                          "— e.g. searching the App Store. focus_keys puts "
+                          "the cursor in the right field first (App Store "
+                          "search is 'cmd+f'); submit=true presses Return. "
+                          "Requires an open control session."),
+             parameters=obj({"app": {"type": "string"},
+                             "text": {"type": "string"},
+                             "submit": {"type": "boolean"},
+                             "focus_keys": {"type": "string"}},
+                            ["app", "text"]),
+             fn=app_type),
+        Tool(spec=ToolSpec("app_key", base_risk=Risk.ALLOW),
+             description=("Press a key combo in a native app: 'cmd+f', "
+                          "'return', 'escape', 'shift+tab'. Requires an open "
+                          "control session."),
+             parameters=obj({"app": {"type": "string"},
+                             "keys": {"type": "string"}}, ["app", "keys"]),
+             fn=app_key),
         Tool(spec=ToolSpec("stop_control", base_risk=Risk.ALLOW),
              description="End the control session and stop touching the screen.",
              parameters=obj({}), fn=stop_control),

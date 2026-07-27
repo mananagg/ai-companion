@@ -128,7 +128,7 @@ def _build_tts(cfg: Config, aec):
     return tts_cls(cfg)
 
 
-def _build_agent(cfg: Config, sink=None):
+def _build_agent(cfg: Config, sink=None, memory=None):
     """A3: the gated tool layer. Cage first — SecurityPolicy + AuditLog wrap
     every tool; the registry is the capability allowlist (config opt-in)."""
     a = cfg.section("agent")
@@ -168,6 +168,13 @@ def _build_agent(cfg: Config, sink=None):
                 print(f"[ agent: mcp tools={added} ]")
         except Exception as e:
             print(f"[ agent: mcp startup failed: {e} — native tools only ]")
+    # Persona tools: she can change her own style on request and record how
+    # this user likes to be talked to. Needs memory (that's where the dynamic
+    # layers live), so it's skipped for memory-less builds.
+    if memory is not None:
+        from .tools import make_persona_tools
+        for tool in make_persona_tools(memory, cfg):
+            registry.register(tool)
     agent = AgentLoop(registry, policy, audit,
                       max_rounds=int(a.get("max_tool_rounds", 4)))
     # Background jobs (digital-worker runtime): own agent loop per task,
@@ -206,15 +213,16 @@ def build_dialogue(cfg: Config):
     if engine_name == "text_pipeline":
         llm = _build_llm(cfg)
         memory = _pick(MEMORY_REGISTRY, cfg.get("memory", "engine"), "memory")(cfg)
-        return TextPipelineEngine(llm, memory, load_persona(),
-                                  agent=_build_agent(cfg))
+        return TextPipelineEngine(llm, memory,
+                                  load_persona(cfg, memory),
+                                  agent=_build_agent(cfg, memory=memory))
 
     aec = _build_aec(cfg)
     stt = _pick(STT_REGISTRY, cfg.get("stt", "engine"), "STT")(cfg)
     llm = _build_llm(cfg)
     tts = _build_tts(cfg, aec)
     memory = _pick(MEMORY_REGISTRY, cfg.get("memory", "engine"), "memory")(cfg)
-    persona = load_persona()
+    persona = load_persona(cfg, memory)
     mic = Microphone(cfg, aec=aec)
     sr = cfg.get("audio", "sample_rate", default=16000)
 
@@ -223,7 +231,7 @@ def build_dialogue(cfg: Config):
     sink = build_sink(cfg)
     if hasattr(sink, "start"):
         sink.start()
-    agent = _build_agent(cfg, sink=sink)
+    agent = _build_agent(cfg, sink=sink, memory=memory)
 
     dialogue_cls = _pick(DIALOGUE_REGISTRY, engine_name, "dialogue")
     # half_duplex = mute the mic while MYRA speaks. DEFAULT TRUE: it's the
