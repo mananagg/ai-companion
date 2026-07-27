@@ -475,8 +475,70 @@ def make_feedback_tool() -> Tool:
 
 # ----------------------------- finance -----------------------------
 def make_stock_price_tool() -> Tool:
+    def _live_price_lookup(query: str):
+        """Last resort when the market feed has no listing: search the web.
+
+        Deliberately makes NO claim of its own about whether a company is
+        public, private, or delisted — it reports what a source says, with
+        the source, so the model relays a fact instead of a guess. A company
+        that listed after a training cutoff (or after our data provider
+        indexed it) gets found here.
+        """
+        try:
+            from ddgs import DDGS
+            hits = list(DDGS().text(f"{query} stock price today",
+                                    max_results=5))
+        except Exception:
+            return None
+        for h in hits:
+            blob = f"{h.get('title', '')} {h.get('body', '')}"
+            m = re.search(r"(?:US)?\$\s?([0-9]{1,6}(?:,[0-9]{3})*\.[0-9]{2})",
+                          blob)
+            if m:
+                url = h.get("href") or h.get("url") or ""
+                src = url.split("/")[2] if "//" in url else "the web"
+                return (f"{query}: ${m.group(1)} — from a live web search "
+                        f"({src}), not the market feed. Say the figure AND "
+                        "that it came from a web source so they know it may "
+                        "lag the market.")
+        if hits:
+            snips = " | ".join((h.get("body") or "")[:160] for h in hits[:3])
+            return (f"No price figure found for '{query}'. Web says: {snips}\n"
+                    "Summarize ONLY what this says. Do not state a price.")
+        return None
+
+    def _name_matches(query: str, name: str, symbol: str) -> bool:
+        """Is `name` plausibly the company `query` asked for?
+
+        Whole-word overlap is too strict: "SpaceX" is listed as "Space
+        Exploration Technologies", which shares no whole word — rejecting it
+        made us report a real listing as private. Prefix matching in either
+        direction accepts that without letting an unrelated company through
+        (a garbled parse still fails every check below).
+        """
+        def toks(s):
+            return [w for w in re.split(r"[^a-z0-9]+", s.lower()) if len(w) > 2]
+        q_t, n_t = toks(query), toks(name)
+        if not q_t or symbol.upper() == query.strip().upper():
+            return True
+        for a in q_t:
+            for b in n_t:
+                if a == b or (len(a) >= 4 and b.startswith(a)) \
+                        or (len(b) >= 4 and a.startswith(b)):
+                    return True
+        # Acronym: "IBM" vs "International Business Machines".
+        if len(q_t) == 1 and len(q_t[0]) >= 2 and \
+                "".join(w[0] for w in n_t) == q_t[0]:
+            return True
+        return False
+
     def _quote(sym: str):
+        import logging
         import yfinance as yf
+        # yfinance-noise: it logs "possibly delisted" to stderr for every
+        # miss while we probe candidates, which spams the voice console with
+        # scary text about lookups that are working fine.
+        logging.getLogger("yfinance").setLevel(logging.CRITICAL)
         info = yf.Ticker(sym).fast_info
         return float(info.last_price), (info.currency or "USD")
 
@@ -491,8 +553,8 @@ def make_stock_price_tool() -> Tool:
         if re.match(r"^[A-Za-z0-9.\-^=]{1,12}$", q):
             try:
                 price, cur = _quote(q.upper())
-                return (DATA_FRAME_HEADER +
-                        f"{q.upper()}: {price:.2f} {cur} (live market price)")
+                return (f"{q.upper()}: {price:.2f} {cur} "
+                        "(live market price, fetched just now)")
             except Exception:
                 tried.append(q.upper())
         # Yahoo's lookup is picky: "SpaceX" resolves, "SpaceX Technologies
@@ -525,24 +587,25 @@ def make_stock_price_tool() -> Tool:
                 # HIGHSHARES ETF") are NOT that company's stock.
                 if re.search(r"\b(etf|fund|trust|index|shares?)\b", name, re.I):
                     continue
-                q_words = {w.lower().strip(".,") for w in cand.split()
-                           if len(w) > 2}
-                n_words = {w.lower().strip(".,") for w in name.split()}
-                if q_words and not (q_words & n_words) and sym != cand.upper():
+                if not _name_matches(cand, name, sym):
                     continue
                 try:
                     price, cur = _quote(sym)
                     name = name or sym
-                    return (DATA_FRAME_HEADER +
-                            f"{name} ({sym}): {price:.2f} {cur} (live "
-                            "market price). State this EXACT figure — do "
-                            "not round differently or invent movement/%.")
+                    return (f"{name} ({sym}): {price:.2f} {cur} "
+                            "(live market price, fetched just now)")
                 except Exception:
                     tried.append(sym)
-        return (f"error: no listed stock found for '{q}' — it may be "
-                "PRIVATE (not publicly traded) or the name may be off. Say "
-                "that plainly; NEVER invent a price or substitute a "
-                "different company.")
+        # Yahoo has no listing. Never assert "private" from our own
+        # assumptions or the model's stale training — go look it up live and
+        # report what the web actually says, with the source.
+        web = _live_price_lookup(q)
+        if web:
+            return web
+        return (f"error: couldn't get a live price for '{q}' from the market "
+                "feed or the web. Tell the user plainly that you could not "
+                "verify a current price — do NOT state a number, and do NOT "
+                "claim it is private or delisted unless a source said so.")
 
     return Tool(
         spec=ToolSpec("stock_price", base_risk=Risk.ALLOW, network=True),

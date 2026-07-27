@@ -134,12 +134,29 @@ def main():
           "web_search" not in tool_calls or "stock_price" in tool_calls)
     check("a numeric price in reply", re.search(r"\d+\.\d{2}", r) is not None, r[:120])
 
-    print("\n== 7c. private company: honest, never a substitute ticker ==")
+    print("\n== 7c. relays LIVE data, never overrides it from training ==")
+    # Pins the SpaceX regression: it listed in June 2026, after the model's
+    # training data. The tool fetched a real quote and the model appended
+    # "SpaceX is still private" from memory, contradicting live data in the
+    # same breath. Never assert what IS or ISN'T listed here — that is a
+    # world-fact that changes; assert only that she relays the fetched
+    # figure and doesn't editorialize against it.
     r, _ = turn("What's the SpaceX stock price right now?")
-    check("says it's private / not listed",
-          re.search(r"privat|not (?:a )?publicly|isn'?t publicly|not listed",
-                    r, re.I) is not None, r[:120])
-    check("no fabricated price", re.search(r"\d+\.\d{2}", r) is None, r[:120])
+    check("stock_price tool used", "stock_price" in tool_calls, str(tool_calls))
+    quoted = re.search(r"(\d+\.\d{2})", r)
+    if quoted:
+        live = d.agent.execute("stock_price", {"symbol_or_company": "SpaceX"})
+        real = re.search(r"(\d+\.\d{2})", live)
+        check("price matches the live feed (no invention)",
+              real is not None and quoted.group(1) == real.group(1),
+              f"said {quoted.group(1)}, feed says {real.group(1) if real else '?'}")
+        check("no stale 'it's private' contradicting the live quote",
+              re.search(r"privat|not (?:a )?publicly|pre-?ipo|isn'?t publicly",
+                        r, re.I) is None, r[:140])
+    else:
+        check("no price → says plainly it could not verify one",
+              re.search(r"can.?t|cannot|could ?n.?t|unable|not sure|no .*price",
+                        r, re.I) is not None, r[:140])
 
     print("\n== 8. memory across 'sessions': facts survive a rebuild ==")
     turn("By the way, my favorite tea is oolong.")

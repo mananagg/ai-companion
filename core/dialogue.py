@@ -884,8 +884,13 @@ class StreamingPipelineEngine(DialogueEngine):
             self._round_tools.append("stock_price")
             print(f"[ prefetched quotes ]\n{quotes}")
             self.state.add_system(
-                "LIVE QUOTES just fetched (authoritative — state these EXACT "
-                "figures, nothing else):\n" + quotes)
+                "Your own stock_price tool just ran and returned this from "
+                "the live market feed. It is a first-party tool result, not "
+                "something you read on a page. The feed reflects listings "
+                "and prices as of today, which is later than your training "
+                "data, so treat it as current where the two disagree. Quote "
+                "the figures as given, and leave out remarks about whether "
+                "the company is public or private:\n" + quotes)
         news = _prefetch_news(self.agent, user_text)
         if news:
             self._round_tools.append("get_news")
@@ -1257,8 +1262,13 @@ class TextPipelineEngine(DialogueEngine):
             round_tools.append("stock_price")
             print(f"[ prefetched quotes ]\n{quotes}")
             self.state.add_system(
-                "LIVE QUOTES just fetched (authoritative — state these EXACT "
-                "figures, nothing else):\n" + quotes)
+                "Your own stock_price tool just ran and returned this from "
+                "the live market feed. It is a first-party tool result, not "
+                "something you read on a page. The feed reflects listings "
+                "and prices as of today, which is later than your training "
+                "data, so treat it as current where the two disagree. Quote "
+                "the figures as given, and leave out remarks about whether "
+                "the company is public or private:\n" + quotes)
         news = _prefetch_news(self.agent, text)
         if news:
             round_tools.append("get_news")

@@ -97,11 +97,12 @@ audio:
   vad_energy_threshold: 0.02     # raise if it triggers on bleed/noise, lower if it misses quiet speech
   vad_engine: silero             # silero (neural: only human speech triggers; kills typing/click/noise pickup) | energy (loudness only)
   silero_threshold: 0.5          # speech probability needed (raise to be stricter)
-  vad_tts_threshold_mul: 1.6     # multiply VAD threshold while the AI is speaking — residual echo after AEC needs to be both LOUD and SUSTAINED to count as a real barge-in
+  vad_tts_threshold_mul: 1.3     # multiply VAD threshold while the AI is speaking. AEC already removes most of her voice; 1.6 was so high your speech fell under the gate and barge-in never fired     # multiply VAD threshold while the AI is speaking — residual echo after AEC needs to be both LOUD and SUSTAINED to count as a real barge-in
   silence_ms_to_end: 700         # pause that ends your turn when the sentence sounds COMPLETE
   continuation_silence_ms: 1800  # extended patience when the transcript looks mid-thought (ends in "uh"/"and"/"have"…). Semantic endpointing waits this long before cutting you off so you can pause to think.
   min_speech_ms: 250             # ignore blips shorter than this
-  barge_in_min_ms: 300           # debounce barge-in (sustained ms of loud frames needed). Higher = harder for echo bursts to trip
+  barge_in_min_ms: 200           # sustained speech needed to cut her off. Counter is leaky (tolerates syllable gaps), so this is real speech, not a click
+  barge_in_release_ms: 500       # how long you must go quiet before she stops treating you as still interrupting           # debounce barge-in (sustained ms of loud frames needed). Higher = harder for echo bursts to trip
   silence_checkin_s: 25          # mid-conversation quiet before MYRA reads the moment (check in softly or give space). Backoff doubles each round; 0 = off
   input_device: ""               # same substring match as output_device; empty = system default
   # Acoustic echo cancellation (Speex DSP). Subtracts the AI's voice from

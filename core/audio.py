@@ -201,6 +201,10 @@ class Microphone:
         # noisy frame (click, breath, residual echo burst) from killing the reply.
         self.barge_in_min_ms = a.get("barge_in_min_ms", 300)
         self._barge_frames_needed = max(1, int(self.barge_in_min_ms / self.frame_ms))
+        # How long you must go quiet before we consider you done talking
+        # over her — long enough to span a natural pause mid-sentence.
+        self._release_frames = max(1, int(
+            a.get("barge_in_release_ms", 500) / self.frame_ms))
         self.input_device = resolve_device(a.get("input_device", ""), "input")
         # Optional AEC. When present, every captured frame is cleaned before
         # the energy gate looks at it — so the AI's own voice through the
@@ -224,7 +228,8 @@ class Microphone:
         self._user_speaking = threading.Event()
         self._suppress_input = threading.Event()
         self._tts_active = threading.Event()  # raises VAD threshold while AI talks
-        self._loud_run = 0  # consecutive loud-frame counter for debounce
+        self._loud_run = 0   # leaky loud-frame counter (see _on_audio)
+        self._quiet_run = 0  # sustained-silence counter for release
 
     # ---- lifecycle ----
     def start(self):
@@ -263,6 +268,7 @@ class Microphone:
                 self._frames.clear()
             self._user_speaking.clear()
             self._loud_run = 0
+            self._quiet_run = 0
             if self.silero is not None:
                 self.silero.reset()   # don't carry speech-probability across turns
         if self.aec is not None:
@@ -279,15 +285,27 @@ class Microphone:
         if self.aec is not None:
             frame = self.aec.process(frame)
         speaking = self.is_speech(frame)
-        # Debounced 'user is speaking' flag — only flips True after a sustained
-        # run of loud frames, so a click or a tiny echo doesn't trip barge-in.
+        # Debounced 'user is speaking' flag, with HYSTERESIS in both
+        # directions. Requiring N strictly-consecutive speech frames was the
+        # bug that made barge-in never fire: real speech dips below the gate
+        # between syllables (and the gate is raised while the AI talks), so a
+        # strict counter reset to zero constantly and never reached the
+        # threshold. Instead the counter leaks down by one, tolerating the
+        # micro-gaps inside a word while still rejecting isolated clicks.
         if speaking:
             self._loud_run += 1
+            self._quiet_run = 0
             if self._loud_run >= self._barge_frames_needed:
                 self._user_speaking.set()
         else:
-            self._loud_run = 0
-            self._user_speaking.clear()
+            self._loud_run = max(0, self._loud_run - 1)
+            self._quiet_run += 1
+            # Once set, the flag is STICKY until a sustained silence. Clearing
+            # it on the first quiet frame let it flicker between playback's
+            # polls, so an interruption could be raised and dropped before
+            # anything saw it.
+            if self._quiet_run >= self._release_frames:
+                self._user_speaking.clear()
         with self._lock:
             self._frames.append((frame, speaking))
 
@@ -314,6 +332,7 @@ class Microphone:
         """Restore normal sensitivity once the AI is done talking."""
         self._tts_active.clear()
         self._loud_run = 0
+        self._quiet_run = 0
 
     @property
     def user_speaking(self) -> threading.Event:

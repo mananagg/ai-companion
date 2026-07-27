@@ -502,9 +502,16 @@ class AnthropicLLM(LLMEngine):
                 "Get one at console.anthropic.com → API Keys.")
         self.client = anthropic.Anthropic(api_key=key)
         self.model = m.get("model", "claude-sonnet-5")
-        self.max_tokens = int(m.get("max_tokens", 400))
-        self.temperature = float(m.get("temperature", 0.7))
-        print(f"[ llm : cloud thinker ({self.model}) — memory stays local ]")
+        # Sonnet 5 / Opus 4.7+ REMOVED temperature/top_p/top_k and the old
+        # budget_tokens thinking config — sending any of them is a hard 400.
+        # Depth is controlled by adaptive thinking + effort instead. Thinking
+        # tokens count against max_tokens, so this ceiling is much higher than
+        # the local model's; spoken brevity comes from the persona, not a cap.
+        self.max_tokens = int(m.get("max_tokens", 2000))
+        self.effort = m.get("effort", "medium")
+        self.thinking = bool(m.get("thinking", True))
+        print(f"[ llm : cloud thinker ({self.model}, effort={self.effort}) "
+              "— memory stays local ]")
 
     def reset_cache(self):
         pass  # server-side; nothing to manage
@@ -558,8 +565,12 @@ class AnthropicLLM(LLMEngine):
         kwargs = dict(model=self.model, max_tokens=self.max_tokens,
                       system=system or "You are a helpful voice companion.",
                       messages=msgs,
-                      temperature=self.temperature if temperature is None
-                      else temperature)
+                      output_config={"effort": self.effort})
+        if self.thinking:
+            # Adaptive thinking is what makes the model reach for tools and
+            # verify itself. We never replay thinking blocks (our transcript
+            # is plain text), so there are no block-signature constraints.
+            kwargs["thinking"] = {"type": "adaptive"}
         a_tools = self.convert_tools(tools)
         if a_tools:
             kwargs["tools"] = a_tools
@@ -567,10 +578,16 @@ class AnthropicLLM(LLMEngine):
             stream_cm = self.client.messages.stream(**kwargs)
         except Exception as e:                       # surface WHY, not just the type
             msg = str(e)
-            if "credit balance" in msg.lower():
+            low = msg.lower()
+            if "credit balance" in low:
                 raise RuntimeError(
                     "Anthropic credit balance is empty — add credits at "
                     "console.anthropic.com → Plans & Billing") from e
+            if "deprecated" in low or "unexpected" in low:
+                raise RuntimeError(
+                    f"Cloud rejected a request parameter ({msg}). The model "
+                    f"'{self.model}' has a different API surface than the "
+                    "config assumes — check llm.anthropic in config.yaml.") from e
             raise
         with stream_cm as stream:
             for event in stream:
