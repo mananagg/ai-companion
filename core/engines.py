@@ -510,6 +510,13 @@ class AnthropicLLM(LLMEngine):
         self.max_tokens = int(m.get("max_tokens", 2000))
         self.effort = m.get("effort", "medium")
         self.thinking = bool(m.get("thinking", True))
+        self.cache = bool(m.get("prompt_cache", True))
+        # Below the model's minimum cacheable prefix nothing caches (silently),
+        # so don't pay the write premium on a short prompt.
+        self.cache_min_chars = int(m.get("cache_min_chars", 8000))
+        self.usage = {"in": 0, "out": 0, "cache_read": 0, "cache_write": 0}
+        self.rates = {k: float(v) for k, v in
+                      (m.get("price_per_mtok") or {}).items()}
         print(f"[ llm : cloud thinker ({self.model}, effort={self.effort}) "
               "— memory stays local ]")
 
@@ -562,10 +569,33 @@ class AnthropicLLM(LLMEngine):
 
     def stream(self, messages, tools=None, temperature=None):
         system, msgs = self.convert_messages(messages)
+        # PROMPT CACHING — the difference between a $5 session and a $50 one.
+        # Every call re-sends the same ~4.4k tokens of tool schemas + persona,
+        # and a single spoken turn makes several calls (tool rounds, guardrail
+        # nudges). Caching bills that prefix at ~10% on reads.
+        #
+        # Caching is a PREFIX match: render order is tools → system → messages,
+        # so one breakpoint on the system block covers the tools too. Our
+        # transcript is append-only and the volatile per-turn context goes at
+        # the END, so the prefix stays byte-identical across calls — that
+        # property is what makes this work, don't break it.
+        sys_text = system or "You are a helpful voice companion."
+        system_blocks = [{"type": "text", "text": sys_text}]
+        if self.cache and len(sys_text) > self.cache_min_chars:
+            system_blocks[0]["cache_control"] = {"type": "ephemeral"}
         kwargs = dict(model=self.model, max_tokens=self.max_tokens,
-                      system=system or "You are a helpful voice companion.",
+                      system=system_blocks,
                       messages=msgs,
                       output_config={"effort": self.effort})
+        if self.cache and msgs:
+            # Second breakpoint on the last message: within a turn the tool
+            # rounds keep appending, so each round reads back everything the
+            # previous one just wrote.
+            last = msgs[-1]
+            if isinstance(last.get("content"), str):
+                msgs[-1] = {"role": last["role"], "content": [{
+                    "type": "text", "text": last["content"],
+                    "cache_control": {"type": "ephemeral"}}]}
         if self.thinking:
             # Adaptive thinking is what makes the model reach for tools and
             # verify itself. We never replay thinking blocks (our transcript
@@ -602,6 +632,26 @@ class AnthropicLLM(LLMEngine):
                                + json.dumps({"name": block.name,
                                              "arguments": block.input})
                                + '</tool_call>')
+            self._record(stream.get_final_message().usage)
+
+    def _record(self, u):
+        """Accumulate spend and show it. Cost is invisible until the credits
+        are gone otherwise — and a voice turn can be several API calls."""
+        self.usage["in"] += getattr(u, "input_tokens", 0) or 0
+        self.usage["out"] += getattr(u, "output_tokens", 0) or 0
+        self.usage["cache_read"] += getattr(u, "cache_read_input_tokens", 0) or 0
+        self.usage["cache_write"] += getattr(u, "cache_creation_input_tokens", 0) or 0
+        if not self.rates:
+            return
+        v, r = self.usage, self.rates
+        cost = (v["in"] * r.get("input", 0)
+                + v["out"] * r.get("output", 0)
+                + v["cache_read"] * r.get("cache_read", 0)
+                + v["cache_write"] * r.get("cache_write", 0)) / 1_000_000
+        served = v["cache_read"] + v["cache_write"] + v["in"]
+        hit = (100 * v["cache_read"] / served) if served else 0
+        print(f"[ spend: ${cost:.3f} this session · {hit:.0f}% of input served "
+              f"from cache ]")
 
 
 # ----------------------------- TTS -----------------------------

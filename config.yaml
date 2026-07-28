@@ -30,6 +30,21 @@ stt:
     language: en
 
 llm:
+  # Local-first hybrid (blueprint §): small talk on the local model, cloud for
+  # anything that has to be right. OFF by default — turn it on once you've
+  # confirmed cloud quality, since a misroute costs answer quality, not money.
+  router:
+    enabled: false
+    max_local_chars: 80          # longer than this always goes to the cloud
+    explain: true                # print each local route so misroutes are visible
+    # Anything matching these goes to the cloud even if it looks like chatter.
+    # Add a line here when a new capability starts getting misrouted.
+    escalate_patterns:
+      - "\\b(open|launch|play|pause|resume|skip|stop|close|quit)\\b"
+      - "\\b(turn|set|change|adjust|raise|lower|mute|unmute)\\b"
+      - "\\b(volume|louder|quieter|brightness)\\b"
+      - "\\b(remind|schedule|email|message|call|text|search|find|look up)\\b"
+      - "\\b(can|could|would|will) you\\b"
   # mlx (local, private, free) | anthropic (cloud Thinker: frontier reasoning,
   # memory/files/audio STAY LOCAL — only the current context is sent; tools
   # run on-device through the cage). Key: Keychain 'myra-anthropic'.
@@ -53,8 +68,23 @@ llm:
   fallback_to_local: true
   anthropic:
     model: claude-sonnet-5           # fast + smart; claude-opus-4-8 for max depth
-    max_tokens: 400
-    temperature: 0.7
+    max_tokens: 1500             # thinking tokens count against this
+    effort: medium               # low|medium|high|xhigh|max — depth vs cost.
+                                 # medium keeps tool-calling reliable; low is
+                                 # cheaper but reaches for tools less.
+    thinking: true               # adaptive; what makes her verify + use tools
+    prompt_cache: true           # cache tool schemas + persona (~4.4k tokens
+                                 # re-sent every call). Reads bill at ~10%.
+    cache_min_chars: 8000        # below the model's minimum prefix nothing
+                                 # caches — don't pay the write premium
+    # Sonnet 5 list price is $3/$15 per Mtok; an introductory $2/$10 runs
+    # through 2026-08-31. Cache reads are ~0.1x input, writes ~1.25x.
+    # Update these when pricing changes — they only drive the spend readout.
+    price_per_mtok:
+      input: 2.00
+      output: 10.00
+      cache_read: 0.20
+      cache_write: 2.50
 
 tts:
   engine: elevenlabs                 # mac_say (zero-dep fallback) | kokoro (A1.5 neural) | chatterbox (future)

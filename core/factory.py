@@ -28,6 +28,70 @@ DIALOGUE_REGISTRY = {
 }
 
 
+class RouterLLM:
+    """Local-first hybrid, per the blueprint: chat runs on the local model,
+    the cloud Thinker handles anything that has to be RIGHT.
+
+    A companion's turns are mostly social ("how's it going", "yeah", "nice").
+    Paying frontier prices for those drains the balance without buying any of
+    the quality the cloud is for. The rule below is deliberately biased toward
+    the cloud: a turn goes local only when it is clearly small talk with
+    nothing to get wrong. A question, an action, a time reference, or a tool
+    result already in flight all escalate.
+    """
+
+    def __init__(self, cloud, local_factory, cfg):
+        r = cfg.section("llm", "router")
+        self._cloud, self._local_factory, self._local = cloud, local_factory, None
+        self.max_local_chars = int(r.get("max_local_chars", 80))
+        self._explain = bool(r.get("explain", True))
+        # Extra escalation patterns live in config, not in this file — new
+        # capabilities shouldn't need an engine edit to stop being misrouted.
+        import re as _re
+        self._extra = [_re.compile(p, _re.IGNORECASE)
+                       for p in (r.get("escalate_patterns") or [])]
+
+    def _local_engine(self):
+        if self._local is None:
+            self._local = self._local_factory()
+        return self._local
+
+    @staticmethod
+    def _last_user(messages):
+        for m in reversed(messages or []):
+            if m.get("role") == "user":
+                return m.get("content") or ""
+        return ""
+
+    def needs_cloud(self, messages, tools=None) -> bool:
+        from .dialogue import (_STOCK_QUERY, _TEMPORAL_QUERY,
+                               _USER_ACTION_REQUEST)
+        # A tool already ran this turn — we're past small talk.
+        if any(m.get("role") == "tool" for m in messages or []):
+            return True
+        text = self._last_user(messages).strip()
+        if not text or len(text) > self.max_local_chars or "?" in text:
+            return True
+        pats = (_USER_ACTION_REQUEST, _TEMPORAL_QUERY, _STOCK_QUERY)
+        return any(p.search(text) for p in pats) \
+            or any(p.search(text) for p in self._extra)
+
+    def stream(self, messages, tools=None, temperature=None):
+        if self.needs_cloud(messages, tools):
+            yield from self._cloud.stream(messages, tools=tools,
+                                          temperature=temperature)
+            return
+        if self._explain:
+            print("[ router: small talk → local model (no cloud spend) ]")
+        yield from self._local_engine().stream(messages, tools=tools,
+                                               temperature=temperature)
+
+    def reset_cache(self):
+        for e in (self._cloud, self._local):
+            if e is not None and hasattr(e, "reset_cache"):
+                e.reset_cache()
+
+
 class FallbackLLM:
     """Cloud Thinker with a local safety net. If the cloud call fails mid-
     conversation (no credits, rate limit, offline), MYRA finishes the turn on
@@ -72,9 +136,20 @@ class FallbackLLM:
         except Exception as e:
             self._dead_until = _t.time() + self._cooldown_s
             if not self._warned:
-                print(f"[ llm : cloud call failed ({type(e).__name__}) — "
-                      f"local model for the next {int(self._cooldown_s/60)} "
-                      "min ]")
+                # Print WHY, not just the exception class. "BadRequestError"
+                # told us nothing while an empty credit balance silently
+                # demoted every turn to the local model for a whole session.
+                why = str(e).strip() or type(e).__name__
+                low = why.lower()
+                if "credit balance" in low or "billing" in low:
+                    why = ("Anthropic credits are exhausted — top up at "
+                           "console.anthropic.com → Plans & Billing")
+                elif len(why) > 200:
+                    why = why[:200] + "…"
+                print(f"[ llm : CLOUD OFF — {why} ]")
+                print(f"[ llm : falling back to the local model for "
+                      f"{int(self._cooldown_s / 60)} min; answers will be "
+                      "noticeably weaker ]")
                 self._warned = True
             yield from self._fallback().stream(messages, tools=tools,
                                                temperature=temperature)
@@ -202,7 +277,11 @@ def _build_llm(cfg: Config):
     engine = _pick(LLM_REGISTRY, name, "LLM")(cfg)
     if name == "mlx" or not cfg.get("llm", "fallback_to_local", default=True):
         return engine
-    return FallbackLLM(engine, lambda: MLXLLM(cfg))
+    wrapped = FallbackLLM(engine, lambda: MLXLLM(cfg))
+    if cfg.get("llm", "router", "enabled", default=False):
+        print("[ llm : router on — small talk local, everything else cloud ]")
+        return RouterLLM(wrapped, lambda: MLXLLM(cfg), cfg)
+    return wrapped
 
 
 def build_dialogue(cfg: Config):
