@@ -284,6 +284,20 @@ def _build_llm(cfg: Config):
     return wrapped
 
 
+def _attach_commands(engine, cfg):
+    """Give the engine its zero-token command router (no-op without an agent)."""
+    agent = getattr(engine, "agent", None)
+    if agent is None:
+        return engine
+    from .commands import CommandRouter
+    router = CommandRouter(agent, cfg)
+    if len(router):
+        engine.commands = router
+        print(f"[ commands: {len(router)} deterministic intents "
+              "(these turns cost no tokens) ]")
+    return engine
+
+
 def build_dialogue(cfg: Config):
     engine_name = cfg.get("dialogue", "engine")
 
@@ -292,9 +306,9 @@ def build_dialogue(cfg: Config):
     if engine_name == "text_pipeline":
         llm = _build_llm(cfg)
         memory = _pick(MEMORY_REGISTRY, cfg.get("memory", "engine"), "memory")(cfg)
-        return TextPipelineEngine(llm, memory,
-                                  load_persona(cfg, memory),
-                                  agent=_build_agent(cfg, memory=memory))
+        return _attach_commands(
+            TextPipelineEngine(llm, memory, load_persona(cfg, memory),
+                               agent=_build_agent(cfg, memory=memory)), cfg)
 
     aec = _build_aec(cfg)
     stt = _pick(STT_REGISTRY, cfg.get("stt", "engine"), "STT")(cfg)
@@ -322,9 +336,9 @@ def build_dialogue(cfg: Config):
     half_duplex_cfg = cfg.get("audio", "half_duplex_during_tts", default=None)
     half_duplex = True if half_duplex_cfg is None else half_duplex_cfg
 
-    return dialogue_cls(
+    return _attach_commands(dialogue_cls(
         mic, stt, llm, tts, memory, persona, sr,
         half_duplex=half_duplex, agent=agent, sink=sink,
         silence_checkin_s=float(
             cfg.get("audio", "silence_checkin_s", default=25) or 0),
-    )
+    ), cfg)

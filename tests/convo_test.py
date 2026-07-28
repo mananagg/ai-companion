@@ -219,6 +219,20 @@ def main():
     p3 = fresh_persona(tmp)
     check("persona survives a rebuild", "blunt" in p3.lower(), p3[-200:])
 
+    print("\n== 7f. deterministic commands: real action, zero tokens ==")
+    llm_calls = []
+    real_stream = d.llm.stream
+    d.llm.stream = lambda *a, **k: (llm_calls.append(1), real_stream(*a, **k))[1]
+    r, _ = turn("set the volume to 30")
+    check("tool actually ran", "set_volume" in tool_calls, str(tool_calls))
+    check("no LLM call at all", not llm_calls, f"{len(llm_calls)} calls")
+    check("reply reports the real result",
+          re.search(r"\b30\b", r) is not None, r[:100])
+    llm_calls.clear()
+    r, _ = turn("what did you just set the volume to?")
+    check("a real question still reaches the model", bool(llm_calls))
+    d.llm.stream = real_stream
+
     print("\n== 8. memory across 'sessions': facts survive a rebuild ==")
     turn("By the way, my favorite tea is oolong.")
     d2 = build(tmp)

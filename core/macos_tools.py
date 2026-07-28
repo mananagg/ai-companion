@@ -8,6 +8,7 @@ module — guarded so a non-Mac host simply gets no macOS tools).
 """
 import re
 import subprocess
+import time
 import sys
 
 from .security import Risk, ToolSpec, screen_shell
@@ -208,11 +209,101 @@ def make_open_app_tool() -> Tool:
     )
 
 
+def make_music_tool() -> Tool:
+    """Play/pause music in Spotify or Apple Music via AppleScript.
+
+    There was no tool for this at all, so "play some songs on Spotify" had
+    nothing to call — the model narrated opening it and claimed success.
+    AppleScript is the deterministic path: it actually starts playback and
+    reports the track that is now playing.
+    """
+    def play_music(query: str = "", app: str = "Spotify",
+                   action: str = "play") -> str:
+        app = (app or "Spotify").strip()
+        if app.lower() in ("apple music", "music", "itunes"):
+            app = "Music"
+        elif app.lower() == "spotify":
+            app = "Spotify"
+        act = (action or "play").lower()
+        try:
+            if act in ("pause", "stop"):
+                subprocess.run(["osascript", "-e",
+                                f'tell application "{app}" to pause'],
+                               check=True, timeout=15, capture_output=True)
+                return f"Paused {app}."
+            if act in ("next", "skip"):
+                subprocess.run(["osascript", "-e",
+                                f'tell application "{app}" to next track'],
+                               check=True, timeout=15, capture_output=True)
+                act = "play"
+            elif act in ("previous", "back"):
+                subprocess.run(["osascript", "-e",
+                                f'tell application "{app}" to previous track'],
+                               check=True, timeout=15, capture_output=True)
+                act = "play"
+            if query and app == "Spotify":
+                # Spotify's search URI opens the results; playback still needs
+                # a play command, so we do both.
+                uri = "spotify:search:" + query.replace(" ", "%20")
+                subprocess.run(["open", uri], check=True, timeout=15,
+                               capture_output=True)
+                time.sleep(2.0)
+            subprocess.run(["osascript", "-e",
+                            f'tell application "{app}" to play'],
+                           check=True, timeout=20, capture_output=True)
+            time.sleep(0.8)
+            info = subprocess.run(
+                ["osascript", "-e",
+                 f'tell application "{app}" to return name of current track '
+                 f'& " by " & artist of current track'],
+                capture_output=True, text=True, timeout=15)
+            now = (info.stdout or "").strip()
+            if query and not now:
+                return (f"Opened a search for '{query}' in {app}, but I "
+                        "couldn't confirm what started playing.")
+            return f"Playing {now} in {app}." if now else f"Playing in {app}."
+        except Exception as e:
+            return (f"error: couldn't control {app}: {e}. It may not be "
+                    "installed or may need to be opened once first.")
+
+    return Tool(
+        spec=ToolSpec("play_music", base_risk=Risk.ALLOW),
+        description=("Play, pause, or skip music in Spotify or Apple Music. "
+                     "Give `query` to play something specific. Reports the "
+                     "track that is actually playing."),
+        parameters={"type": "object", "properties": {
+            "query": {"type": "string", "description": "song/artist/playlist"},
+            "app": {"type": "string", "description": "Spotify or Apple Music"},
+            "action": {"type": "string",
+                       "description": "play | pause | next | previous"}}},
+        fn=play_music,
+    )
+
+
 def make_volume_tool() -> Tool:
     """System volume via AppleScript. Deliberately NOT UI automation: the
     keystroke path needs an Accessibility grant and can't set an exact level,
     which is why 'turn it up' failed even inside a control session."""
-    def set_volume(level: int = -1, mute: bool = False) -> str:
+    def _current() -> int:
+        out = subprocess.run(
+            ["osascript", "-e", "output volume of (get volume settings)"],
+            capture_output=True, text=True, timeout=10)
+        return int((out.stdout or "0").strip() or 0)
+
+    def set_volume(level: int = -1, mute: bool = False, delta: int = 0) -> str:
+        # Callers (model or command layer) may hand us numeric strings.
+        try:
+            level = int(level) if level not in (None, "") else -1
+            delta = int(delta) if delta not in (None, "") else 0
+        except (TypeError, ValueError):
+            return "error: volume must be a number between 0 and 100"
+        # "turn it up" is relative — the common phrasing, and the one that
+        # failed before because there was no way to express it.
+        if delta:
+            try:
+                level = max(0, min(100, _current() + int(delta)))
+            except Exception as e:
+                return f"error: couldn't read the current volume: {e}"
         try:
             if mute:
                 subprocess.run(["osascript", "-e",
@@ -240,7 +331,9 @@ def make_volume_tool() -> Tool:
                      "is the whole machine, not one app."),
         parameters={"type": "object", "properties": {
             "level": {"type": "integer",
-                      "description": "0-100; omit to just read it"},
+                      "description": "0-100 absolute; omit to just read it"},
+            "delta": {"type": "integer",
+                      "description": "relative change, e.g. 15 or -15"},
             "mute": {"type": "boolean"}}},
         fn=set_volume,
     )
@@ -520,6 +613,7 @@ def register_macos_tools(reg, cfg, resolve, policy, sink=None):
         "open_app": lambda: make_open_app_tool(),
         "open_path": lambda: make_open_path_tool(resolve),
         "set_volume": lambda: make_volume_tool(),
+        "play_music": lambda: make_music_tool(),
         "run_shell": lambda: make_shell_tool(policy),
         "see_screen": lambda: make_see_screen_tool(vision),
         "point_screen": lambda: make_point_screen_tool(vision, sink),

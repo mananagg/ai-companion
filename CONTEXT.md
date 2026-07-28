@@ -48,6 +48,36 @@ the "reference this chat" bridge: decisions + the *why* behind them.
 Stages A0–A8 are in. Full-duplex voice, memory + recall, the security cage, tools,
 emotions, background jobs, screen/browser control, cloud Thinker, layered persona.
 
+## Cost architecture (the thing that makes MYRA shippable)
+Frontier quality at frontier prices per turn is not a product. Three tiers,
+cheapest first — a turn should fall through to the next only when it must:
+
+1. **Deterministic commands (0 tokens).** `core/commands.py` + `commands:` in
+   config. Obvious utterances — play/pause, volume, open app or URL, save a
+   note — match a declarative intent, run the real tool, and speak a line
+   built from the tool's ACTUAL result. No model, so no cost and no way to
+   narrate an action that never happened. Adding a command is adding YAML.
+2. **Local model (0 tokens, weak).** Small talk and anything with nothing to
+   get wrong. `llm.router` decides; escalation patterns are config data.
+   The 7B must never be the source of FACTS — see the prefetch rule below.
+3. **Cloud Thinker (costs money, worth it).** Reasoning, ambiguity, multi-step
+   tool use. Prompt caching bills the fixed prefix at ~10% on reads.
+
+The prefetch rule is what makes tier 2 safe: for anything that must be exact
+(prices, weather, headlines, note-saving) CODE fetches first and the model
+only phrases it. A 7B that phrases a real number is useful; a 7B that recalls
+one is a liability.
+
+## Next: always-on without always-listening (planned, not built)
+Apple's three-stage model, which solves privacy and token cost together:
+**detector** (tiny always-on model on raw audio, no network, no transcript) →
+**verifier** (confirms it was the wake phrase in the OWNER's voice, not the
+TV) → **activation** (only now does audio become a transcript and reach any
+model). Everything before activation stays on-device and is discarded.
+We already have the detector primitive: Silero VAD in `core/audio.py` runs
+locally per frame. Missing: the wake phrase, a speaker profile from an
+enrollment step, and gating the STT/LLM path behind verification.
+
 ## Hard-won lessons (do not relearn these)
 - **Code fetches, the model phrases.** Asked about a stock, Sonnet 5 answered from
   training data instead of calling the tool — and was wrong. Anything that must be

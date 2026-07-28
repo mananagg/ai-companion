@@ -109,6 +109,22 @@ _USER_ACTION_REQUEST = re.compile(
     r"put (?:that|this|it) in|delete|remove|look up|search|find out|fetch)\b",
     re.IGNORECASE)
 
+# A bare go-ahead ("go ahead", "yes please", "do it") carries the PREVIOUS
+# turn's request. Without this the honesty gate saw only "Go ahead." — which
+# asks for nothing — and let her announce that Spotify was open when she had
+# never called a tool.
+_AFFIRMATION = re.compile(
+    r"^\s*(?:yes|yeah|yep|yup|sure|ok|okay|please|go ahead|go for it|do it|"
+    r"sounds good|alright|right|now|that one|the first one)"
+    r"[\s,.!]*(?:please|then|now)?[\s,.!]*$", re.IGNORECASE)
+
+
+def _carries_prior_request(text: str, pending: bool) -> bool:
+    """Does this turn still count as asking for an action?"""
+    return bool(_USER_ACTION_REQUEST.search(text)) or \
+        (pending and bool(_AFFIRMATION.match(text or "")))
+
+
 _ACTION_NUDGE = (
     "The user asked you to perform an action and you haven't called any "
     "tool. Your next reply must be ONLY the tool call that does what they "
@@ -118,9 +134,15 @@ _ACTION_NUDGE = (
 # Fabricated success: zero tools ran but the reply claims the deed is done
 # ("Saved it to your workspace!"). Money-grade dishonesty — mechanically
 # overridden with the truth.
+# Claims of having DONE something. Only consulted when an action was asked
+# for and no tool ran, so breadth here is safe — and necessary: this list
+# knew only about files, so "Spotify is open!" sailed straight through.
 _ACTION_CLAIM = re.compile(
     r"\b(saved|created|wrote|written|added|noted|deleted|removed|sent|"
-    r"it'?s done|all set)\b", re.IGNORECASE)
+    r"opened|opening|launched|launching|started|starting|playing|played|"
+    r"paused|skipped|muted|turned (?:it )?(?:up|down)|set (?:the |your )?"
+    r"volume|is open|is now open|it'?s open|it'?s playing|"
+    r"it'?s done|all set|here we go|done and dusted)\b", re.IGNORECASE)
 
 _HONEST_FAIL = ("I tried to do that but it didn't go through on my end — "
                 "mind asking me once more?")
@@ -393,7 +415,23 @@ def _prefetch_news(agent, user_text: str):
     topic = re.sub(r"^.*?(?:news|headlines?)\s*(?:from|about|on|in|of)?\s*",
                    "", user_text, flags=re.IGNORECASE).strip(" ?.!") or \
             "top stories US"
-    return agent.execute("get_news", {"topic": topic})
+    result = agent.execute("get_news", {"topic": topic})
+    # Relevance check. A news search for a story the index doesn't have still
+    # returns SOMETHING — generic tech headlines — and she presented those as
+    # the story he asked about. If nothing shares a real word with the topic,
+    # say so instead of narrating whatever came back.
+    stop = {"the", "and", "for", "that", "this", "with", "from", "about",
+            "latest", "news", "headlines", "recent", "just", "was", "were",
+            "been", "some", "any", "give", "tell", "days", "day", "ago"}
+    want = {w for w in re.findall(r"[a-z]{3,}", topic.lower()) if w not in stop}
+    if want and result and not result.lower().startswith("error"):
+        have = set(re.findall(r"[a-z]{3,}", result.lower()))
+        if not (want & have):
+            return (result + "\n\nNOTE: none of these headlines actually "
+                    f"mention '{topic}'. Tell them plainly that you could not "
+                    "find that story, and do NOT describe these as being "
+                    "about it. Offer to search again with different wording.")
+    return result
 
 
 def _price_check(spoken: str, authoritative: str):
@@ -583,7 +621,35 @@ class ConversationState:
         return "\n\n".join(parts)
 
 
-class StreamingPipelineEngine(DialogueEngine):
+class _DeterministicCommands:
+    """Shared zero-token path. Both the voice engines and the scriptable text
+    engine mix this in, so an obvious command behaves identically whether it
+    was spoken or typed."""
+
+    def _try_command(self, text: str):
+        """Deterministic path: obvious commands run with no model at all.
+
+        Returns the spoken reply if handled, else None. The turn is still
+        recorded in the transcript so she remembers doing it — she just
+        didn't need a language model to do it.
+        """
+        router = getattr(self, "commands", None)
+        if router is None:
+            return None
+        try:
+            reply = router.handle(text)
+        except Exception as e:
+            print(f"[ commands: {e} — falling through to the model ]")
+            return None
+        if not reply:
+            return None
+        self.state.begin_turn(text)
+        self.state.add_assistant(reply)
+        self.memory.append("assistant", reply)
+        return reply
+
+
+class StreamingPipelineEngine(_DeterministicCommands, DialogueEngine):
     def __init__(self, mic, stt: STTEngine, llm: LLMEngine,
                  tts: TTSEngine, memory: Memory, persona: str, sample_rate: int,
                  half_duplex: bool = True, agent=None, sink=None,
@@ -612,6 +678,7 @@ class StreamingPipelineEngine(DialogueEngine):
         self.half_duplex = half_duplex
         # A3: gated tool execution (AgentLoop). None = plain conversation.
         self.agent = agent
+        self.commands = None      # set by the factory (zero-token path)
         if agent is not None:
             # The confirm channel: destructive/sensitive actions get asked
             # out loud and proceed only on a spoken yes.
@@ -795,6 +862,17 @@ class StreamingPipelineEngine(DialogueEngine):
         print(f"you> {text}")
         self.sink.emit({"type": "user", "text": text})
         self.sink.emit({"type": "state", "value": "thinking"})
+
+        # Zero-token path first: an obvious command runs here and never
+        # reaches a model. Speaks the tool's real result, so she cannot
+        # narrate an action that didn't happen.
+        done = self._try_command(text)
+        if done is not None:
+            print(f"ai > {done}")
+            self.sink.emit({"type": "assistant", "text": done})
+            self._speak(done)
+            self.sink.emit({"type": "state", "value": "listening"})
+            return
 
         # Session brain: appends context (facts + recall) + the user message.
         # Compaction (rare) changes the prefix, so the LLM cache must reset.
@@ -1053,12 +1131,31 @@ class StreamingPipelineEngine(DialogueEngine):
         # deterministic prefetches, which do real work without the model
         # emitting a call — otherwise a note we genuinely saved gets
         # reported to the user as a failure.
+        asked = _carries_prior_request(
+            user_text, getattr(self, "_pending_action", False))
+        # Remember an ask that produced no action, so a follow-up "go ahead"
+        # is still judged as a request rather than idle chatter.
+        self._pending_action = asked and not (any_calls or self._round_tools)
         if (self.agent and not any_calls and not self._round_tools
-                and _USER_ACTION_REQUEST.search(user_text)
+                and asked
                 and _ACTION_CLAIM.search(out)):
             print("[ honesty gate: fabricated success overridden ]")
             out = _HONEST_FAIL
         return out
+
+    def _speak(self, text: str) -> None:
+        """Say one line, barge-in aware. Used by the zero-token command path,
+        which has no streaming generation to hang synthesis off."""
+        try:
+            self.mic.tts_started()
+            artifact = self.tts.synth(text)
+            if artifact is not None:
+                self.tts.play_audio(artifact, self.mic.user_speaking)
+        except Exception as e:
+            print(f"[ speak failed: {e} ]")
+        finally:
+            self.mic.tts_stopped()
+            self.mic.resume()
 
     def _spoken_confirm(self, prompt: str) -> bool:
         """Confirm-before-harm, voice-first: speak the question, listen for
@@ -1261,7 +1358,7 @@ class StreamingPipelineEngine(DialogueEngine):
         return barge.is_set()
 
 
-class TextPipelineEngine(DialogueEngine):
+class TextPipelineEngine(_DeterministicCommands, DialogueEngine):
     """Text-mode harness — the SAME brain (ConversationState, agent rounds,
     memory, the real LLM) with stdin/stdout instead of a mic and a voice.
 
@@ -1276,6 +1373,7 @@ class TextPipelineEngine(DialogueEngine):
         self.llm = llm
         self.memory = memory
         self.agent = agent
+        self.commands = None      # set by the factory (zero-token path)
         self.persona = persona   # composed layers; exposed for tests/inspection
         self.state = ConversationState(memory, persona)
         if agent is not None:
@@ -1303,6 +1401,10 @@ class TextPipelineEngine(DialogueEngine):
     def turn(self, text: str) -> str:
         """One turn, scriptable — automated tests call this directly."""
         from .agent import parse_tool_calls
+
+        done = self._try_command(text)
+        if done is not None:
+            return done
 
         jobs = getattr(self.agent, "jobs", None) if self.agent else None
         if jobs is not None:
@@ -1430,8 +1532,13 @@ class TextPipelineEngine(DialogueEngine):
             spoken = "Here are the live prices I actually got: " + \
                      "; ".join(quotes.splitlines())
             print("[ price check: overrode hallucinated figures ]")
+        asked = _carries_prior_request(
+            text, getattr(self, "_pending_action", False))
+        # Remember an ask that produced no action, so a follow-up "go ahead"
+        # is still judged as a request rather than idle chatter.
+        self._pending_action = asked and not (any_calls or round_tools)
         if (self.agent and not any_calls and not round_tools
-                and _USER_ACTION_REQUEST.search(text)
+                and asked
                 and _ACTION_CLAIM.search(spoken)):
             print("[ honesty gate: fabricated success overridden ]")
             spoken = _HONEST_FAIL

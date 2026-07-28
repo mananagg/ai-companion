@@ -168,6 +168,81 @@ persona:
   self_learning: true          # let her record how this user likes to be talked to
 
 
+# ----------------------------- DETERMINISTIC COMMANDS -----------------------
+# The zero-token path. These utterances are unambiguous, so CODE runs the tool
+# and speaks a line built from the tool's real result — no model, no tokens,
+# and no way to claim success that didn't happen. Anything that doesn't match
+# falls through to the LLM untouched.
+#
+# Intents are data: adding a command is adding a few lines here. `{slot}` is a
+# named group from the pattern; `{result}` is the tool's own output. Every
+# execution still goes through the security cage.
+commands:
+  enabled: true
+  explain: true                  # log each zero-token hit so you can see the saving
+  intents:
+    - name: play_specific
+      patterns:
+        - "^(?:hey\\s+)?(?:myra[,\\s]+)?(?:can|could|would|will)?\\s*(?:you\\s+)?(?:please\\s+)?play\\s+(?!(?:some|any|a\\s+few|random)?\\s*(?:music|songs?|tunes|something|anything)\\b)(?P<query>.+?)\\s+(?:on|in|through)\\s+(?P<app>spotify|apple music|music)\\s*$"
+      tool: play_music
+      args: {query: "{query}", app: "{app}"}
+      say: "{result}"
+    - name: play_anything
+      patterns:
+        - "^(?:hey\\s+)?(?:myra[,\\s]+)?(?:can|could|would|will)?\\s*(?:you\\s+)?(?:please\\s+)?play\\s+(?:some\\s+)?(?:music|songs?|tunes|something)(?:\\s+(?:on|in)\\s+(?P<app>spotify|apple music|music))?\\s*$"
+      tool: play_music
+      args: {app: "{app}"}
+      say: "{result}"
+    - name: pause_music
+      patterns:
+        - "^(?:hey\\s+)?(?:myra[,\\s]+)?(?:can|could)?\\s*(?:you\\s+)?(?:please\\s+)?(?:pause|stop)\\s+(?:the\\s+)?(?:music|song|playback|spotify)\\s*$"
+      tool: play_music
+      args: {action: "pause"}
+      say: "{result}"
+    - name: next_track
+      patterns:
+        - "^(?:hey\\s+)?(?:myra[,\\s]+)?(?:skip(?:\\s+(?:this|the|it))?|next)\\s*(?:song|track|one)?\\s*$"
+      tool: play_music
+      args: {action: "next"}
+      say: "{result}"
+    - name: volume_absolute
+      patterns:
+        - "(?:set|make|put)\\s+(?:the\\s+)?volume\\s+(?:to|at)\\s+(?P<level>\\d{1,3})"
+        - "volume\\s+(?:to\\s+)?(?P<level>\\d{1,3})\\s*(?:percent|%)"
+      tool: set_volume
+      args: {level: "{level}"}
+      say: "{result}"
+    - name: volume_up
+      patterns:
+        - "^(?:hey\\s+)?(?:myra[,\\s]+)?(?:can|could)?\\s*(?:you\\s+)?(?:please\\s+)?(?:turn\\s+(?:it|the\\s+volume|the\\s+sound)?\\s*up|volume\\s+up|louder|turn\\s+up\\s+the\\s+volume)\\s*$"
+      tool: set_volume
+      args: {delta: 15}
+      say: "{result}"
+    - name: volume_down
+      patterns:
+        - "^(?:hey\\s+)?(?:myra[,\\s]+)?(?:can|could)?\\s*(?:you\\s+)?(?:please\\s+)?(?:turn\\s+(?:it|the\\s+volume|the\\s+sound)?\\s*down|volume\\s+down|quieter|turn\\s+down\\s+the\\s+volume)\\s*$"
+      tool: set_volume
+      args: {delta: -15}
+      say: "{result}"
+    - name: mute
+      patterns:
+        - "^(?:hey\\s+)?(?:myra[,\\s]+)?(?:please\\s+)?mute(?:\\s+(?:it|the\\s+volume|the\\s+sound))?\\s*$"
+      tool: set_volume
+      args: {mute: true}
+      say: "{result}"
+    - name: open_url
+      patterns:
+        - "^(?:hey\\s+)?(?:myra[,\\s]+)?(?:can|could|would)?\\s*(?:you\\s+)?(?:please\\s+)?(?:open|go\\s+to|pull\\s+up|bring\\s+up)\\s+(?P<url>https?://\\S+)\\s*$"
+      tool: open_path
+      args: {path: "{url}"}
+      say: "{result}"
+    - name: open_app
+      patterns:
+        - "^(?:hey\\s+)?(?:myra[,\\s]+)?(?:can|could|would)?\\s*(?:you\\s+)?(?:please\\s+)?(?:open|launch|start|fire\\s+up)\\s+(?!up\\b)(?:the\\s+)?(?P<name>(?!.*\\b(?:about|that|this|those|with|for|to|is|was|so|and|but)\\b)[A-Za-z0-9 .&'-]{2,30}?)(?:\\s+app)?\\s*$"
+      tool: open_app
+      args: {name: "{name}"}
+      say: "{result}"
+
 agent:
   enabled: true
   workspace: ~/.ai-companion/workspace   # the agent's sandbox; writes here run freely
