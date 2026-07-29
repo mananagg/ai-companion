@@ -621,10 +621,72 @@ class ConversationState:
         return "\n\n".join(parts)
 
 
+def _norm_words(s: str) -> set:
+    return {w for w in re.findall(r"[a-z']{2,}", (s or "").lower())}
+
+
+def _echo_overlap(heard: str, spoken: str) -> float:
+    """Fraction of the heard words that appear in something she just said."""
+    h = _norm_words(heard)
+    if not h:
+        return 0.0
+    return len(h & _norm_words(spoken)) / len(h)
+
+
 class _DeterministicCommands:
     """Shared zero-token path. Both the voice engines and the scriptable text
     engine mix this in, so an obvious command behaves identically whether it
     was spoken or typed."""
+
+    def _remember_spoken(self, text: str) -> None:
+        """Keep what she just said so we can recognise it coming back in
+        through the mic."""
+        if not text or not text.strip():
+            return
+        buf = getattr(self, "_spoken_recent", None)
+        if buf is None:
+            import collections
+            buf = self._spoken_recent = collections.deque(maxlen=6)
+        buf.append((time.time(), text.strip()))
+
+    def _is_self_echo(self, heard: str) -> bool:
+        """True if this 'user turn' is really her own voice bleeding back in.
+
+        AEC and the VAD gate are analog defences and they leak — when they do,
+        she transcribes herself, answers herself, and the conversation runs
+        away (exactly what a too-sensitive barge-in threshold caused). This is
+        the deterministic backstop: her own sentences are known text, so an
+        utterance made almost entirely of words she just spoke is echo, not
+        the user. A genuine reply reusing a word or two stays well under the
+        threshold.
+        """
+        buf = getattr(self, "_spoken_recent", None)
+        if not buf or not heard:
+            return False
+        # Only sentences she spoke JUST now can be bleeding back in. Past
+        # this window it is the user, even if they echo her phrasing — which
+        # they legitimately do ("switch to a different song" right after she
+        # offers to).
+        window = getattr(self, "_echo_window_s", 6.0)
+        recent = [t for ts, t in buf if time.time() - ts <= window]
+        if not recent:
+            return False
+        words = _norm_words(heard)
+        if len(words) < 3:
+            return False       # too short to judge; let it through
+        # Echo is her own sentence coming back, so it is near-VERBATIM. A
+        # contiguous run of her words is conclusive; bag-of-words overlap
+        # alone is not, because a real command ("open Spotify and play
+        # music") legitimately reuses most of the words she just said.
+        heard_seq = " ".join(re.findall(r"[a-z']+", heard.lower()))
+        for said in recent:
+            said_seq = " ".join(re.findall(r"[a-z']+", said.lower()))
+            if len(heard_seq) >= 12 and heard_seq in said_seq:
+                return True
+            if _echo_overlap(heard, said) >= getattr(
+                    self, "_echo_overlap_threshold", 0.9):
+                return True
+        return False
 
     def _try_command(self, text: str):
         """Deterministic path: obvious commands run with no model at all.
@@ -855,6 +917,10 @@ class StreamingPipelineEngine(_DeterministicCommands, DialogueEngine):
             # mis-hearing / hearing echo vs genuinely idle.
             self.sink.emit({"type": "notice", "text": "(didn't catch that)"})
             self.sink.emit({"type": "state", "value": "idle"})
+            return
+        if self._is_self_echo(text):
+            print(f"[ ignored own voice: {text[:60]!r} ]")
+            self.sink.emit({"type": "state", "value": "listening"})
             return
         self._user_turns += 1
         self._silence_backoff = 1.0     # they spoke — reset the patience curve
@@ -1148,6 +1214,7 @@ class StreamingPipelineEngine(_DeterministicCommands, DialogueEngine):
         which has no streaming generation to hang synthesis off."""
         try:
             self.mic.tts_started()
+            self._remember_spoken(text)
             artifact = self.tts.synth(text)
             if artifact is not None:
                 self.tts.play_audio(artifact, self.mic.user_speaking)
@@ -1163,6 +1230,7 @@ class StreamingPipelineEngine(_DeterministicCommands, DialogueEngine):
         no — fail closed."""
         print(f"[ confirm? ] {prompt}")
         self.sink.emit({"type": "confirm", "prompt": prompt})
+        self._remember_spoken(prompt)
         artifact = self.tts.synth(prompt)
         if artifact is not None:
             self.tts.play_audio(artifact, threading.Event())
@@ -1222,6 +1290,7 @@ class StreamingPipelineEngine(_DeterministicCommands, DialogueEngine):
                     spoken = _strip_unspeakable(s)
                     if not spoken:
                         continue
+                    self._remember_spoken(spoken)
                     artifact = self.tts.synth(spoken, speed=tts_speed,
                                               voice_settings=tts_voice)
                     if artifact is not None and not state["interrupted"]:

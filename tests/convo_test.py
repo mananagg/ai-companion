@@ -233,6 +233,27 @@ def main():
     check("a real question still reaches the model", bool(llm_calls))
     d.llm.stream = real_stream
 
+    print("\n== 7g. self-echo: her own voice never becomes a user turn ==")
+    # Live regression: a hot VAD gate let AEC residual through, so she
+    # transcribed her own sentences, answered them, and looped until Ctrl-C.
+    import core.dialogue as _D
+    class _Echo(_D._DeterministicCommands):
+        pass
+    e = _Echo()
+    e._remember_spoken("Spotify is open! Enjoy the music. Let me know if you "
+                       "want to switch to a different song.")
+    check("her own words are ignored",
+          e._is_self_echo("is open. Enjoy the music."))
+    check("a real command is NOT ignored",
+          not e._is_self_echo("open spotify and play music"))
+    check("short replies are never dropped", not e._is_self_echo("yeah"))
+
+    print("\n== 7h. commands survive real speech, not just clean phrasing ==")
+    from core.commands import _strip_conversational as _strip
+    check("filler is peeled off both ends",
+          _strip("So can you play some music on Spotify for me?")
+          == "can you play some music on Spotify")
+
     print("\n== 8. memory across 'sessions': facts survive a rebuild ==")
     turn("By the way, my favorite tea is oolong.")
     d2 = build(tmp)

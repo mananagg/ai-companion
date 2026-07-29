@@ -8,6 +8,18 @@
 
 First run downloads the STT + LLM models (a few GB), so it'll pause on
 startup."""
+import os as _os
+# huggingface_hub warns on every boot that requests are
+# unauthenticated. We only download public model weights, so the
+# warning is noise in a voice console — silence it unless the user
+# has actually set a token (then nothing is warned about anyway).
+_os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+import warnings as _warnings
+_warnings.filterwarnings(
+    "ignore", message=r".*unauthenticated requests.*")
+import logging as _logging
+_logging.getLogger("huggingface_hub").setLevel(_logging.ERROR)
+
 import argparse
 import os
 import sys

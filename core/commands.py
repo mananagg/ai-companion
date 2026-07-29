@@ -26,6 +26,34 @@ from typing import List, Optional
 _SLOT = re.compile(r"\{(\w+)\}")
 
 
+# Real speech is not a command line. "So can you play some music on Spotify
+# for me?" is the same request as "play music on spotify", but anchored
+# patterns miss it entirely — and a miss means the turn falls through to the
+# model, which is exactly the expensive, unreliable path we are avoiding.
+# Strip the conversational packaging once, here, so every intent stays a
+# simple readable pattern instead of growing its own filler handling.
+_LEAD = re.compile(
+    r"^(?:\s*(?:so|and|ok|okay|alright|right|well|um+|uh+|hmm+|yeah|yes|"
+    r"hey|hi|hello|please|actually|just|now|myra)\b[\s,]*)+",
+    re.IGNORECASE)
+_TRAIL = re.compile(
+    r"(?:[\s,]*\b(?:please|for me|for us|thanks|thank you|would you|"
+    r"could you|will you|ok|okay|alright|now|then|too|as well|"
+    r"a bit|a little|a lot|a tad|a touch|slightly)\b)+"
+    r"[\s,.!?]*$", re.IGNORECASE)
+
+
+def _strip_conversational(text: str) -> str:
+    """Peel filler off both ends without touching the middle."""
+    s = (text or "").strip()
+    prev = None
+    while s and s != prev:            # fillers stack: "so, ok, hey myra ..."
+        prev = s
+        s = _LEAD.sub("", s)
+        s = _TRAIL.sub("", s)
+    return s.strip(" ,.!?") or (text or "").strip()
+
+
 class Intent:
     """One declarative command: patterns → a tool call → a spoken line."""
 
@@ -42,7 +70,7 @@ class Intent:
 
     def match(self, text: str) -> Optional[dict]:
         for pat in self.patterns:
-            m = pat.search(text.strip())
+            m = pat.search(_strip_conversational(text))
             if m:
                 return {k: (v or "").strip()
                         for k, v in (m.groupdict() or {}).items()}
