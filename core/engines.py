@@ -654,6 +654,142 @@ class AnthropicLLM(LLMEngine):
               f"from cache ]")
 
 
+class OpenAICompatLLM(LLMEngine):
+    """Any OpenAI-compatible chat endpoint — Kimi, DeepSeek, Together, a local
+    vLLM, whatever comes next.
+
+    Why this exists: frontier quality at frontier prices per turn isn't a
+    product. Kimi K2.6 is roughly a quarter of Sonnet 5's price with cached
+    input an order of magnitude cheaper again, and the wire format is the one
+    our tool schemas already speak — so this adapter is thin on purpose.
+    Swapping providers is a config change, which is the whole point of the
+    registry.
+
+    Raw HTTP rather than an SDK: one fewer dependency, and every provider
+    that claims OpenAI compatibility implements exactly this surface.
+    """
+
+    def __init__(self, cfg):
+        m = cfg.section("llm", "openai_compat")
+        self.base_url = (m.get("base_url") or "").rstrip("/")
+        self.model = m.get("model")
+        self.max_tokens = int(m.get("max_tokens", 1500))
+        self.temperature = m.get("temperature", None)
+        self.timeout = float(m.get("timeout_s", 90))
+        self.extra = dict(m.get("extra_body") or {})
+        if not self.base_url or not self.model:
+            raise RuntimeError(
+                "llm.openai_compat needs base_url and model in config.yaml")
+        self.api_key = self._key(m)
+        self.usage = {"in": 0, "out": 0, "cache_read": 0}
+        self.rates = {k: float(v) for k, v in
+                      (m.get("price_per_mtok") or {}).items()}
+        print(f"[ llm : {self.model} via {self.base_url} ]")
+
+    @staticmethod
+    def _key(m):
+        """Keychain first, env second — same rule as the cloud Thinker: a key
+        never lives in the repo."""
+        import os
+        import subprocess
+        env = m.get("api_key_env", "OPENAI_API_KEY")
+        service = m.get("keychain_service")
+        if service:
+            try:
+                r = subprocess.run(
+                    ["security", "find-generic-password", "-s", service,
+                     "-w"], capture_output=True, text=True, timeout=10)
+                if r.returncode == 0 and r.stdout.strip():
+                    return r.stdout.strip()
+            except Exception:
+                pass
+        key = os.environ.get(env, "").strip()
+        if not key:
+            raise RuntimeError(
+                f"No API key for {m.get('model')}. Store it in the Keychain:\n"
+                f"  security add-generic-password -s {service or 'myra-llm'} "
+                f"-a myra -w '<KEY>'\nor export {env}.")
+        return key
+
+    def reset_cache(self):
+        pass                      # server-side; nothing to manage
+
+    def stream(self, messages, tools=None, temperature=None):
+        import json as _json
+        import requests
+        body = {"model": self.model, "messages": messages,
+                "max_tokens": self.max_tokens, "stream": True}
+        temp = self.temperature if temperature is None else temperature
+        if temp is not None:
+            body["temperature"] = temp
+        if tools:
+            body["tools"] = tools          # our schemas are already this shape
+        body.update(self.extra)
+        resp = requests.post(
+            f"{self.base_url}/chat/completions", json=body, timeout=self.timeout,
+            stream=True,
+            headers={"Authorization": f"Bearer {self.api_key}",
+                     "Content-Type": "application/json"})
+        if resp.status_code != 200:
+            detail = (resp.text or "")[:300]
+            raise RuntimeError(
+                f"{self.model} returned {resp.status_code}: {detail}")
+        # Tool-call arguments arrive in fragments across deltas and must be
+        # reassembled before the JSON is parseable.
+        pending = {}
+        for raw in resp.iter_lines(decode_unicode=True):
+            if not raw or not raw.startswith("data:"):
+                continue
+            chunk = raw[5:].strip()
+            if chunk == "[DONE]":
+                break
+            try:
+                ev = _json.loads(chunk)
+            except ValueError:
+                continue
+            self._record(ev.get("usage"))
+            for choice in ev.get("choices") or []:
+                delta = choice.get("delta") or {}
+                if delta.get("content"):
+                    yield delta["content"]
+                for tc in delta.get("tool_calls") or []:
+                    idx = tc.get("index", 0)
+                    slot = pending.setdefault(idx, {"name": "", "args": ""})
+                    fn = tc.get("function") or {}
+                    if fn.get("name"):
+                        slot["name"] = fn["name"]
+                    if fn.get("arguments"):
+                        slot["args"] += fn["arguments"]
+        for slot in pending.values():
+            if not slot["name"]:
+                continue
+            try:
+                args = _json.loads(slot["args"] or "{}")
+            except ValueError:
+                args = {}
+            yield ('<tool_call>' + json.dumps(
+                {"name": slot["name"], "arguments": args}) + '</tool_call>')
+
+    def _record(self, u):
+        if not u:
+            return
+        self.usage["in"] += u.get("prompt_tokens", 0) or 0
+        self.usage["out"] += u.get("completion_tokens", 0) or 0
+        cached = ((u.get("prompt_tokens_details") or {}).get("cached_tokens")
+                  or u.get("cached_tokens") or 0)
+        self.usage["cache_read"] += cached
+        if not self.rates:
+            return
+        v, r = self.usage, self.rates
+        billed_in = max(0, v["in"] - v["cache_read"])
+        cost = (billed_in * r.get("input", 0)
+                + v["out"] * r.get("output", 0)
+                + v["cache_read"] * r.get("cache_read", 0)) / 1_000_000
+        hit = (100 * v["cache_read"] / v["in"]) if v["in"] else 0
+        print(f"[ spend: ${cost:.4f} this session · {hit:.0f}% of input "
+              "served from cache ]")
+
+
 # ----------------------------- TTS -----------------------------
 class MacSayTTS(TTSEngine):
     """Zero-dependency day-one voice via macOS `say`. Aborts mid-sentence when

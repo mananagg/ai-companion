@@ -106,7 +106,12 @@ _PROMISE_NUDGE = (
 # request — same nudge applies even when the model never said "let me".
 _USER_ACTION_REQUEST = re.compile(
     r"\b(save|write|jot|note (?:that|this|it)|create|make a (?:file|note)|"
-    r"put (?:that|this|it) in|delete|remove|look up|search|find out|fetch)\b",
+    r"put (?:that|this|it) in|delete|remove|look up|search|find out|fetch|"
+    # Device/media actions belong here too: without them "Sure." after
+    # "want me to play something?" carried no pending request, the gate
+    # stayed quiet, and she named a song she had never played.
+    r"play|open|launch|start|put on|turn (?:it|the|up|down)|set the|"
+    r"mute|unmute|pause|skip|resume)\b",
     re.IGNORECASE)
 
 # A bare go-ahead ("go ahead", "yes please", "do it") carries the PREVIOUS
@@ -678,11 +683,18 @@ class _DeterministicCommands:
         # contiguous run of her words is conclusive; bag-of-words overlap
         # alone is not, because a real command ("open Spotify and play
         # music") legitimately reuses most of the words she just said.
-        heard_seq = " ".join(re.findall(r"[a-z']+", heard.lower()))
+        hw = re.findall(r"[a-z']+", heard.lower())
         for said in recent:
             said_seq = " ".join(re.findall(r"[a-z']+", said.lower()))
-            if len(heard_seq) >= 12 and heard_seq in said_seq:
-                return True
+            # STT garbles the tail of an echo ("something upbeat" came back
+            # as "something up the end of the phone"), so requiring the WHOLE
+            # utterance to be a substring misses real echo. A long contiguous
+            # run of her words is the signal — echo starts verbatim and
+            # degrades.
+            run = getattr(self, "_echo_min_run_words", 4)
+            for i in range(0, max(0, len(hw) - run + 1)):
+                if " ".join(hw[i:i + run]) in said_seq:
+                    return True
             if _echo_overlap(heard, said) >= getattr(
                     self, "_echo_overlap_threshold", 0.9):
                 return True

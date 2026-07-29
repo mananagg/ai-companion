@@ -66,6 +66,21 @@ llm:
   # If the cloud Thinker fails mid-conversation (no credits, offline, rate
   # limit) MYRA finishes on the local model instead of crashing.
   fallback_to_local: true
+  # Any OpenAI-compatible endpoint. Kimi K2.6 is ~$0.55/$2.65 per Mtok vs
+  # Sonnet 5's $2/$10 — roughly a quarter of the price, with cached input
+  # cheaper again. Set llm.engine: openai_compat to use it.
+  #   security add-generic-password -s myra-kimi -a myra -w '<KEY>'
+  openai_compat:
+    base_url: https://api.moonshot.ai/v1
+    model: kimi-k2.6
+    keychain_service: myra-kimi
+    api_key_env: KIMI_API_KEY
+    max_tokens: 1500
+    price_per_mtok:            # drives the spend readout only
+      input: 0.55
+      output: 2.65
+      cache_read: 0.19
+
   anthropic:
     model: claude-sonnet-5           # fast + smart; claude-opus-4-8 for max depth
     max_tokens: 1500             # thinking tokens count against this

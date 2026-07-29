@@ -68,6 +68,20 @@ The prefetch rule is what makes tier 2 safe: for anything that must be exact
 only phrases it. A 7B that phrases a real number is useful; a 7B that recalls
 one is a liability.
 
+## Model choices (researched 2026-07-29, re-check before acting)
+- **Cloud, cheap:** Kimi K2.6 — $0.55/$2.65 per Mtok, cache reads $0.19, vs
+  Sonnet 5 $2/$10. Wired as `llm.engine: openai_compat`. Use it as the
+  default conversational brain; keep Anthropic for hard agentic turns.
+- **Local, 16GB M4 (this dev box):** Qwen 3.5 8B MLX 4-bit. We are on
+  Qwen2.5-7B — a generation and a half behind, and it shows.
+- **Local, 24GB+:** Qwen 3.6-35B-A3B (MoE, ~3B active/token). MoE is the
+  reason "bigger local model" no longer means "slower": a large pool with a
+  small active budget. This is what makes hardware-adaptive local viable —
+  the 16GB tier gets a dense 8B, the 32GB tier gets MoE quality.
+- **Own model:** worth starting in parallel, but it is a multi-quarter effort
+  and it is NOT what unblocks the product. The deterministic layer plus a
+  cheap frontier API is.
+
 ## Next: always-on without always-listening (planned, not built)
 Apple's three-stage model, which solves privacy and token cost together:
 **detector** (tiny always-on model on raw audio, no network, no transcript) →

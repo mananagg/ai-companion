@@ -34,7 +34,7 @@ _SLOT = re.compile(r"\{(\w+)\}")
 # simple readable pattern instead of growing its own filler handling.
 _LEAD = re.compile(
     r"^(?:\s*(?:so|and|ok|okay|alright|right|well|um+|uh+|hmm+|yeah|yes|"
-    r"hey|hi|hello|please|actually|just|now|myra)\b[\s,]*)+",
+    r"hey|hi|hello|please|actually|just|now|myra|no|nope|nah)\b[\s,]*)+",
     re.IGNORECASE)
 _TRAIL = re.compile(
     r"(?:[\s,]*\b(?:please|for me|for us|thanks|thank you|would you|"
@@ -52,6 +52,28 @@ def _strip_conversational(text: str) -> str:
         s = _LEAD.sub("", s)
         s = _TRAIL.sub("", s)
     return s.strip(" ,.!?") or (text or "").strip()
+
+
+# People don't speak one clause per turn. "Yeah, let's do that. Could you play
+# some music for me?" and "open spotify and play some songs" both carry a real
+# command that anchored patterns can never see, because the command is only
+# PART of the utterance. Split into clauses and try each — which also makes
+# compound requests work: both halves run, in order.
+_CLAUSE_SPLIT = re.compile(r"(?<=[.?!])\s+|\s*\b(?:and then|then|and)\b\s*",
+                           re.IGNORECASE)
+
+
+def _candidates(text: str):
+    """The whole utterance first, then each clause. Order matters: a single
+    command should match as one thing before we consider it as parts."""
+    whole = _strip_conversational(text)
+    out, seen = [], set()
+    for cand in [whole] + _CLAUSE_SPLIT.split(whole):
+        c = _strip_conversational(cand)
+        if c and c.lower() not in seen:
+            seen.add(c.lower())
+            out.append(c)
+    return out
 
 
 class Intent:
@@ -117,27 +139,40 @@ class CommandRouter:
         all, else None to let the LLM take it."""
         if not (self.enabled and self.agent and text and text.strip()):
             return None
-        for intent in self.intents:
-            slots = intent.match(text)
-            if slots is None:
-                continue
-            if self.agent.registry.get(intent.tool) is None:
-                continue              # tool disabled in config — not our call
-            result = self.agent.execute(intent.tool, intent.build_args(slots))
-            # Never dress up a failure. If the tool errored or was blocked,
-            # hand the turn back so she can explain it in her own voice.
-            low = (result or "").lower()
-            if low.startswith(("error", "blocked", "denied")) or not result:
+        spoken, ran = [], set()
+        for cand in _candidates(text):
+            for intent in self.intents:
+                slots = intent.match(cand)
+                if slots is None:
+                    continue
+                if self.agent.registry.get(intent.tool) is None:
+                    continue          # tool disabled in config — not our call
+                args = intent.build_args(slots)
+                key = (intent.tool, tuple(sorted(args.items())))
+                if key in ran:
+                    break             # same action already done this turn
+                result = self.agent.execute(intent.tool, args)
+                # Never dress up a failure. If the tool errored or was
+                # blocked, hand the whole turn back so she can explain it in
+                # her own voice rather than reporting a half-success.
+                low = (result or "").lower()
+                if low.startswith(("error", "blocked", "denied")) or not result:
+                    if self.explain:
+                        print(f"[ command '{intent.name}' failed → LLM: "
+                              f"{(result or '')[:70]} ]")
+                    return None
+                ran.add(key)
                 if self.explain:
-                    print(f"[ command '{intent.name}' failed → LLM: "
-                          f"{result[:70]} ]")
-                return None
-            if self.explain:
-                print(f"[ command: {intent.name} → {intent.tool} "
-                      "(no model, no tokens) ]")
-            if intent.say_result:
-                return result.strip()
-            slots["result"] = result.strip()
-            return _SLOT.sub(lambda m: slots.get(m.group(1), ""),
-                             intent.say).strip()
-        return None
+                    print(f"[ command: {intent.name} → {intent.tool} "
+                          "(no model, no tokens) ]")
+                if intent.say_result:
+                    spoken.append(result.strip())
+                else:
+                    slots["result"] = result.strip()
+                    spoken.append(_SLOT.sub(
+                        lambda m: slots.get(m.group(1), ""),
+                        intent.say).strip())
+                break                 # one intent per clause
+            if spoken and cand == _candidates(text)[0]:
+                break                 # whole utterance matched — don't re-split
+        return " ".join(s for s in spoken if s) or None
