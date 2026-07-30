@@ -286,6 +286,20 @@ def _build_llm(cfg: Config):
     return wrapped
 
 
+def _attach_wake(engine, cfg):
+    """Arm the wake gate if configured. Off by default — an un-enrolled gate
+    that rejects everything is worse than no gate."""
+    from .wake import WakeGate
+    gate = WakeGate(cfg)
+    if gate.enabled:
+        engine.wake = gate
+        who = ("phrase + voice" if gate.verify_speaker
+               and gate.profile.enrolled() else "phrase only")
+        print(f"[ wake: asleep until {gate.phrase!r} ({who}); "
+              f"{gate.session_s:.0f}s sessions ]")
+    return engine
+
+
 def _attach_commands(engine, cfg):
     """Give the engine its zero-token command router (no-op without an agent)."""
     agent = getattr(engine, "agent", None)
@@ -338,9 +352,9 @@ def build_dialogue(cfg: Config):
     half_duplex_cfg = cfg.get("audio", "half_duplex_during_tts", default=None)
     half_duplex = True if half_duplex_cfg is None else half_duplex_cfg
 
-    return _attach_commands(dialogue_cls(
+    return _attach_wake(_attach_commands(dialogue_cls(
         mic, stt, llm, tts, memory, persona, sr,
         half_duplex=half_duplex, agent=agent, sink=sink,
         silence_checkin_s=float(
             cfg.get("audio", "silence_checkin_s", default=25) or 0),
-    ), cfg)
+    ), cfg), cfg)

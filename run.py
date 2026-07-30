@@ -2,6 +2,8 @@
 """Voice-companion entrypoint.
 
   python run.py          # voice mode (mic + TTS)
+  python run.py --enroll # record your wake-word voiceprint (do this first)
+  python run.py --voices # show the current voice + what else is available
   python run.py --text   # text harness: same brain, keyboard I/O — for
                          # debugging conversation/tool/memory behavior
                          # without the audio stack
@@ -61,6 +63,14 @@ def _parent_death_watchdog():
 
 
 def main():
+    if "--voices" in sys.argv:
+        from core.config import Config
+        from core.engines import list_voices
+        return list_voices(Config.load("config.yaml"))
+    if "--enroll" in sys.argv:
+        from core.config import Config
+        from core.wake import enroll
+        return 0 if enroll(Config.load("config.yaml")) else 1
     ap = argparse.ArgumentParser()
     ap.add_argument("--text", action="store_true",
                     help="text mode: same brain, no audio stack")

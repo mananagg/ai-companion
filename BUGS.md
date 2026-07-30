@@ -10,6 +10,34 @@ Format: **symptom** → root cause → fix → why this fix.
 
 ## 2026-07-29
 
+### Always-on meant always-transcribing (privacy + cost)
+**Symptom:** to be available she had to run continuously, which meant every
+overheard sentence was transcribed and could reach a model — unaffordable and
+invasive.
+**Cause:** no gate between "speech detected" and "this is a request for me".
+**Fix:** `core/wake.py` — three stages: Silero VAD (local, no transcript) →
+wake phrase + speaker verification (local transcribe, nothing leaves) →
+activation. Asleep, an utterance is dropped before it becomes a stored
+transcript or a token.
+**Why these choices:**
+- *Text-dependent* speaker verification (fixed phrase) rather than open-set
+  speaker ID — like-for-like audio comparison works with MFCC statistics and
+  no model download; open-set ID would need a real embedding model.
+- The accept threshold is **measured at enrollment**, not a shipped constant:
+  how tightly someone's repetitions cluster depends on their voice, mic and
+  room, so a constant is wrong for almost everyone.
+- But it is capped at 0.90. Five back-to-back takes understate real
+  variation (a cold, standing further away, talking faster), and a threshold
+  derived purely from them locks the owner out. The phrase requirement
+  carries the rest.
+- Fuzzy phrase matching with an edit budget, because Whisper renders "hey
+  myra" as "hey mira"/"hey myrrh". A literal match would reject the wake word
+  most of the time. The bare name gets a *tighter* budget than the full
+  phrase — one short word collides easily ("miata", "my rating").
+**Not a security boundary:** it stops the TV waking her, not a determined
+impersonator. Destructive actions are still protected by the confirm gate.
+
+
 ### Voice was locked to a single closed vendor
 **Symptom:** the voice — the most identity-critical part of the product — ran
 only through ElevenLabs, at $60–165 per 1M chars, with no self-host path.

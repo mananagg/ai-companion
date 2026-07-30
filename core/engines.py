@@ -791,6 +791,7 @@ class OpenAICompatLLM(LLMEngine):
 
 
 # ----------------------------- TTS -----------------------------
+# (voice listing helper lives after the TTS classes)
 class MacSayTTS(TTSEngine):
     """Zero-dependency day-one voice via macOS `say`. Aborts mid-sentence when
     the user barges in. Upgrade path: Kokoro/Piper (low latency) then
@@ -1225,3 +1226,75 @@ class SimpleMemory(Memory):
         self._msgs.append({"role": role, "content": content})
         with open(self.path, "w") as f:
             json.dump(self._msgs, f, indent=2)
+
+
+def list_voices(cfg) -> int:
+    """Print the configured voice and what else is available.
+
+    "Which voice is she using and how do I change it?" should not require
+    reading source or curling an API by hand.
+    """
+    import requests
+    engine = cfg.get("tts", "engine")
+    print(f"\nTTS engine: {engine}")
+
+    if engine == "elevenlabs":
+        e = cfg.section("tts", "elevenlabs")
+        current = e.get("voice_id", "")
+        key = ElevenLabsTTS._load_key()
+        print(f"current tts.elevenlabs.voice_id: {current or '(default)'}\n")
+        if not key:
+            print("No API key found — can't list voices.")
+            return 1
+        try:
+            r = requests.get("https://api.elevenlabs.io/v1/voices",
+                             headers={"xi-api-key": key}, timeout=20)
+            r.raise_for_status()
+            for v in r.json().get("voices", []):
+                mark = "*" if v.get("voice_id") == current else " "
+                labels = v.get("labels") or {}
+                desc = ", ".join(f"{k}={v2}" for k, v2 in labels.items()
+                                 if k in ("gender", "accent", "age",
+                                          "description"))
+                print(f" {mark} {v.get('voice_id','')}  {v.get('name','')}"
+                      + (f"   [{desc}]" if desc else ""))
+        except Exception as ex:
+            print(f"Couldn't list voices: {ex}")
+            return 1
+
+    elif engine == "fish":
+        f = cfg.section("tts", "fish")
+        current = f.get("voice_id", "")
+        key = FishAudioTTS._load_key(f.get("keychain_service", "myra-fish"),
+                                     f.get("api_key_env", "FISH_API_KEY"))
+        print(f"current tts.fish.voice_id: {current or '(account default)'}\n")
+        if not key:
+            print("No API key found — can't list voices.")
+            return 1
+        base = (f.get("base_url") or "https://api.fish.audio").rstrip("/")
+        try:
+            r = requests.get(f"{base}/model", params={"page_size": 30},
+                             headers={"Authorization": f"Bearer {key}"},
+                             timeout=20)
+            r.raise_for_status()
+            items = r.json()
+            items = items.get("items", items) if isinstance(items, dict) else items
+            for v in items or []:
+                vid = v.get("_id") or v.get("id") or ""
+                mark = "*" if vid == current else " "
+                print(f" {mark} {vid}  {v.get('title') or v.get('name','')}")
+            print("\nTo clone your own: create it at fish.audio, then put its "
+                  "id in tts.fish.voice_id.")
+        except Exception as ex:
+            print(f"Couldn't list voices: {ex}")
+            return 1
+    else:
+        print("This engine has no remote voice list.")
+        if engine == "kokoro":
+            print("Set tts.kokoro.voice — af_heart, af_bella, af_nicole, "
+                  "bf_emma (UK), and more:")
+            print("  https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md")
+        elif engine == "mac_say":
+            print("Set tts.mac_say.voice — run `say -v ?` to list them.")
+    print("\nChange it in config.yaml, then restart. `*` marks the one in use.\n")
+    return 0

@@ -228,6 +228,9 @@ class Microphone:
         self._user_speaking = threading.Event()
         self._suppress_input = threading.Event()
         self._tts_active = threading.Event()  # raises VAD threshold while AI talks
+        # Raw samples of the last capture — the wake gate's speaker
+        # verification needs the audio, not just the transcript.
+        self.last_utterance = None
         self._loud_run = 0   # leaky loud-frame counter (see _on_audio)
         self._quiet_run = 0  # sustained-silence counter for release
 
@@ -420,7 +423,8 @@ class Microphone:
                 # Hard cap: continuous noise/echo can keep `speaking` True
                 # forever; bail with what we have so the loop never hangs.
                 if len(collected) * self.frame_ms >= self.max_utterance_ms:
-                    return np.concatenate(collected)
+                    self.last_utterance = np.concatenate(collected)
+                    return self.last_utterance
                 if speaking:
                     # user resumed — reset patience back to normal
                     trailing_silence = 0
@@ -441,7 +445,8 @@ class Microphone:
                             limit = extended_frames  # be patient — mid-thought
                     if trailing_silence >= limit:
                         if len(collected) >= min_speech_frames:
-                            return np.concatenate(collected)
+                            self.last_utterance = np.concatenate(collected)
+                            return self.last_utterance
                         # too short — treat as a blip, reset
                         in_speech = False
                         collected = []

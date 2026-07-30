@@ -930,10 +930,28 @@ class StreamingPipelineEngine(_DeterministicCommands, DialogueEngine):
             self.sink.emit({"type": "notice", "text": "(didn't catch that)"})
             self.sink.emit({"type": "state", "value": "idle"})
             return
+        # WAKE GATE — before anything is printed, stored, or sent. While
+        # asleep an overheard sentence is dropped here: it never becomes a
+        # transcript on disk, never reaches a model, never costs a token.
+        gate = getattr(self, "wake", None)
+        if gate is not None and gate.enabled:
+            raw_audio = getattr(self.mic, "last_utterance", None)
+            if not gate.allow(text, raw_audio, self.sr):
+                self.sink.emit({"type": "state", "value": "asleep"})
+                return
+            text = gate.strip_phrase(text)
+            if not text.strip():
+                # Just her name — acknowledge rather than answering nothing.
+                self._speak("Yeah?")
+                self.sink.emit({"type": "state", "value": "listening"})
+                return
+
         if self._is_self_echo(text):
             print(f"[ ignored own voice: {text[:60]!r} ]")
             self.sink.emit({"type": "state", "value": "listening"})
             return
+        if gate is not None and gate.enabled:
+            gate.keep_awake()
         self._user_turns += 1
         self._silence_backoff = 1.0     # they spoke — reset the patience curve
         self._quiet_accum = 0.0

@@ -102,7 +102,7 @@ llm:
       cache_write: 2.50
 
 tts:
-  engine: elevenlabs                 # mac_say (zero-dep fallback) | kokoro (A1.5 neural) | chatterbox (future)
+  engine: fish                 # mac_say (zero-dep fallback) | kokoro (A1.5 neural) | chatterbox (future)
   kokoro:
     # Kokoro-82M ONNX. Voices: af_heart (A, the Her swap) | af_bella | af_nicole | bf_emma (UK) | ...
     # Full list: https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md
@@ -271,6 +271,25 @@ commands:
       tool: open_app
       args: {name: "{name}"}
       say: "{result}"
+
+# ----------------------------- WAKE WORD -----------------------------
+# Always available, never always-listening. Three stages: Silero VAD detects
+# speech locally → the utterance is transcribed LOCALLY and checked for the
+# phrase + your voiceprint → only then may it reach a model. While asleep
+# nothing is stored, sent, or billed; the only thing leaving the verifier is
+# a boolean.
+#
+#   python run.py --enroll     record your voiceprint (do this first)
+wake:
+  enabled: false               # true once enrolled
+  phrase: hey myra             # bare "Myra" also wakes her (tighter match)
+  session_s: 45                # stays awake this long after each accepted turn
+  verify_speaker: true         # also require YOUR voice, not just the phrase
+  speaker_threshold: 0.72      # overridden by the value measured at enrollment
+  max_phrase_edits: 2          # STT slack: "hey mira", "hey myrrh"
+  profile_path: ~/.ai-companion/voiceprint.json
+  explain: true                # log wake/reject decisions while tuning
+
 
 agent:
   enabled: true
