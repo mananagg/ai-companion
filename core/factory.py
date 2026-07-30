@@ -196,10 +196,96 @@ def _build_aec(cfg: Config):
         return None
 
 
+class FallbackTTS:
+    """Speak through the first engine that works, and stop trying the ones
+    that don't.
+
+    A voice companion whose TTS provider is out of credit doesn't degrade —
+    it goes mute, which is total failure. So the configured engine is tried
+    first and, on a hard failure, we fall through a chain (a paid cloud voice,
+    then a local neural one, then the OS voice, which cannot fail).
+
+    Two rules that make this behave:
+      • Engines are built LAZILY. Constructing ElevenLabs without a key
+        raises, and that must not stop MYRA booting when Fish is the choice.
+      • Whichever engine produced the audio must also play it — sample rates,
+        AEC reference feeding and barge-in differ per engine.
+    """
+
+    def __init__(self, cfg, aec, primary_name, chain_names):
+        self._cfg, self._aec = cfg, aec
+        self._names = [primary_name] + [n for n in chain_names
+                                        if n != primary_name]
+        self._built = {}
+        self._dead = set()
+        self._active = None            # engine that produced the last audio
+        self._announced = False
+
+    def _engine(self, name):
+        if name in self._dead:
+            return None
+        if name not in self._built:
+            try:
+                cls = _pick(TTS_REGISTRY, name, "TTS")
+                self._built[name] = cls(self._cfg, self._aec) \
+                    if _takes_aec(cls) else cls(self._cfg)
+            except Exception as e:
+                print(f"[ tts: {name} unavailable ({str(e).splitlines()[0]}) ]")
+                self._dead.add(name)
+                self._built[name] = None
+        return self._built.get(name)
+
+    def synth(self, text, speed=None, voice_settings=None):
+        for name in self._names:
+            eng = self._engine(name)
+            if eng is None:
+                continue
+            try:
+                audio = eng.synth(text, speed=speed,
+                                  voice_settings=voice_settings)
+            except Exception as e:
+                print(f"[ tts: {name} failed ({e}) ]")
+                audio = None
+            if audio is not None:
+                if name != self._names[0] and not self._announced:
+                    print(f"[ tts: falling back to {name} — "
+                          f"{self._names[0]} isn't answering ]")
+                    self._announced = True
+                self._active = eng
+                return audio
+            # A None from the primary is a real failure (key/credit/network),
+            # not silence: retire it for this run rather than paying the
+            # timeout on every sentence.
+            if name == self._names[0]:
+                self._dead.add(name)
+        print("[ tts: every engine failed — she has no voice this turn ]")
+        return None
+
+    def play_audio(self, audio, barge_in):
+        eng = self._active
+        if eng is not None:
+            eng.play_audio(audio, barge_in)
+
+
+def _takes_aec(cls) -> bool:
+    import inspect
+    try:
+        return "aec" in inspect.signature(cls).parameters
+    except (TypeError, ValueError):
+        return False
+
+
 def _build_tts(cfg: Config, aec):
     """Build TTS, passing aec only to engines whose constructor accepts it.
     Keeps engines that can't feed reference (e.g. MacSayTTS) signature-clean."""
-    tts_cls = _pick(TTS_REGISTRY, cfg.get("tts", "engine"), "TTS")
+    primary = cfg.get("tts", "engine")
+    chain = cfg.get("tts", "fallback", default=None) or []
+    if chain:
+        # Don't construct the primary here — FallbackTTS builds lazily so a
+        # missing key on ANY engine can't stop MYRA booting.
+        print(f"[ tts: {primary} (fallback: {', '.join(chain)}) ]")
+        return FallbackTTS(cfg, aec, primary, list(chain))
+    tts_cls = _pick(TTS_REGISTRY, primary, "TTS")
     if "aec" in inspect.signature(tts_cls).parameters:
         return tts_cls(cfg, aec=aec)
     return tts_cls(cfg)

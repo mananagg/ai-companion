@@ -10,6 +10,35 @@ Format: **symptom** → root cause → fix → why this fix.
 
 ## 2026-07-29
 
+### Fish Audio refused to speak — asked for payment
+**Symptom:** TTS failed with a payment prompt despite a valid key.
+**Cause:** we were sending `model: s2`, the PAID tier. Fish publishes
+`s2.1-pro-free` — the same state-of-the-art model, free for developers
+through 2026-08-31, no card, no hard character cap.
+**Fix:** switched the model header. Verified live: 3.53s of real audio.
+**Worth knowing:** free-tier requests may be retained for model improvement,
+and there is no SLA. Only her SPOKEN text crosses that boundary — never
+memory, context or transcripts — which is already how the TTS layer works.
+
+### A dead TTS provider left her mute
+**Symptom:** with Fish failing there was no voice at all.
+**Cause:** exactly one TTS engine was constructed at boot; if it failed there
+was nothing behind it.
+**Fix:** `FallbackTTS` — the configured engine first, then a chain
+(`tts.fallback: [elevenlabs, kokoro, mac_say]`), ending at the OS voice which
+cannot fail.
+**Why these details matter:**
+- Engines are built **lazily**. Constructing ElevenLabs without a key raises,
+  and that must not stop MYRA booting when Fish is the choice.
+- Whichever engine produced the audio must **play** it — sample rate, AEC
+  reference feeding and barge-in differ per engine, so a shared play path
+  would crackle or break interruption.
+- A failed primary is **retired for the run** rather than retried per
+  sentence; otherwise every utterance pays the timeout again.
+- The chain ends in `mac_say` deliberately: no key, no network, always works.
+  A voice companion that can't speak isn't degraded, it's broken.
+
+
 ### Every normal startup crashed with UnboundLocalError
 **Symptom:** `python run.py` died at `cfg = Config.load(args.config)` —
 "cannot access local variable 'Config'". `--voices` and `--enroll` worked.

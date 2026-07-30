@@ -12,6 +12,30 @@ link to the code or to [BUGS.md](BUGS.md) where the reasoning lives.
 
 ## 2026-07-29
 
+**"not able to use fish audio - asking for payment … S2.1 pro is free for
+developers"**
+→ Switched to `s2.1-pro-free`. Verified live: real audio, first working TTS
+call this week.
+
+**"when one tts doesn't work, we need to auto-switch to other service … so
+user doesn't feel stuck"**
+→ `FallbackTTS`, chain ends at the OS voice which cannot fail.
+
+**"keep a log of all the commands"**
+→ [COMMANDS.md](COMMANDS.md).
+
+**"why companies are not building something like Myra … I need to get my
+friend on board"** — with the worries: can the cost be justified, is there a
+differentiator, will people come back daily.
+→ [PITCH.md](PITCH.md). Short version: they ARE building it (Tesla Digital
+Optimus, xAI voice agents) but it cannibalises their app/ads business,
+always-listening is a regulatory event at their scale, and per-minute
+economics don't survive a billion users. The cost architecture is the moat,
+not the worry — $5/month heavy use vs $4-12 per HOUR at industry rates. The
+real open risk is daily habit, and the answer to that is proactivity, which
+is the next thing to build.
+
+
 **"let's do the wake word and speaker verification next"**
 → `core/wake.py`. Three stages (detector → verifier → activation),
 text-dependent speaker verification, threshold calibrated at enrollment.

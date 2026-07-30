@@ -102,6 +102,10 @@ llm:
       cache_write: 2.50
 
 tts:
+  # If the primary fails — dead key, no balance, network down, provider
+  # outage — she falls through this list rather than going silent. A voice
+  # companion that can't speak is not degraded, it's broken.
+  fallback: [elevenlabs, kokoro, mac_say]
   engine: fish                 # mac_say (zero-dep fallback) | kokoro (A1.5 neural) | chatterbox (future)
   kokoro:
     # Kokoro-82M ONNX. Voices: af_heart (A, the Her swap) | af_bella | af_nicole | bf_emma (UK) | ...
@@ -135,7 +139,14 @@ tts:
   # dependency worth escaping first.
   #   security add-generic-password -s myra-fish -a myra -w '<KEY>'
   fish:
-    model: s2
+    # s2.1-pro-free: the SAME state-of-the-art model as the paid tier, free
+    # for developers through 2026-08-31, no card, no hard character cap.
+    # Paid tier is "s2" (~$15/1M chars) — switch when shipping.
+    # NOTE two conditions worth knowing: Fish may retain requests for model
+    # improvement (so only her SPOKEN text leaves, never memory or context —
+    # which is already how the TTS boundary works), and there is no SLA, which
+    # is exactly why tts.fallback below exists.
+    model: s2.1-pro-free
     voice_id: ""               # a cloned/library voice; empty = account default
     keychain_service: myra-fish
     api_key_env: FISH_API_KEY
