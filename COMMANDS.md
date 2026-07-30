@@ -16,6 +16,23 @@ Prefix everything with the project venv: `.venv/bin/python`, not `python`.
 .venv/bin/python run.py --turn-based    # mic muted while she speaks (if barge-in is twitchy)
 ```
 
+## Always-on (so the wake word actually works)
+
+She must already be running, asleep, before you say "Hey Myra". Enroll and
+enable the wake word first, then:
+
+```bash
+.venv/bin/python run.py --install-service    # starts at login, stays resident
+.venv/bin/python run.py --service-status     # running? enrolled? mic denied?
+.venv/bin/python run.py --uninstall-service
+```
+
+Watch what she's doing without a terminal attached:
+
+```bash
+tail -f ~/.ai-companion/logs/myra.log
+```
+
 ## Setup and inspection
 
 ```bash

@@ -305,7 +305,7 @@ commands:
 #
 #   python run.py --enroll     record your voiceprint (do this first)
 wake:
-  enabled: false               # true once enrolled
+  enabled: true               # true once enrolled
   phrase: hey myra             # bare "Myra" also wakes her (tighter match)
   session_s: 45                # stays awake this long after each accepted turn
   verify_speaker: true         # also require YOUR voice, not just the phrase

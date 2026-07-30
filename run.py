@@ -5,6 +5,9 @@
   python run.py --enroll # record your wake-word voiceprint (do this first)
   python run.py --voices # show the current voice + what else is available
   python run.py --audition # hear each voice speak the same line, then choose
+  python run.py --install-service   # run at login, asleep, so "Hey Myra" works
+  python run.py --service-status    # is she running? why isn't she waking?
+  python run.py --uninstall-service
   python run.py --text   # text harness: same brain, keyboard I/O — for
                          # debugging conversation/tool/memory behavior
                          # without the audio stack
@@ -70,6 +73,15 @@ def main():
     # further down raises UnboundLocalError on every normal startup. The
     # heavier imports below stay local because they pull in audio/model deps
     # that a plain run shouldn't pay for.
+    if "--install-service" in sys.argv:
+        from core.service import install
+        return install()
+    if "--uninstall-service" in sys.argv:
+        from core.service import uninstall
+        return uninstall()
+    if "--service-status" in sys.argv:
+        from core.service import status
+        return status()
     if "--audition" in sys.argv:
         from core.engines import audition_voices
         extra = [a for a in sys.argv[2:] if not a.startswith("-")]

@@ -10,6 +10,27 @@ link to the code or to [BUGS.md](BUGS.md) where the reasoning lives.
 
 ---
 
+## 2026-07-30
+
+**"I want myra to wake up with wakeword, without having me to run the script
+in terminal again and again"**
+→ `core/service.py`: a launchd LaunchAgent. She starts at login and sits
+asleep until the phrase. `run.py --install-service`.
+
+**"Fish voice is … using multiple voices, in mid sentences"**
+→ Empty `voice_id`; Fish picks per request and we synthesise per sentence.
+`run.py --audition` to choose one.
+
+**"playing songs in spotify is working, but it is not changing the songs as
+requested"** — plus multi-app routing, next/previous context, and the
+not-available-here edge case.
+→ `core/music.py`.
+
+**"for spotify creds, I didn't understand that. Does it need my spotify login
+creds?"**
+→ No. App-only developer credentials (client id/secret) that identify MYRA to
+Spotify's *search* API. No account access, no password, no library access.
+
 ## 2026-07-29
 
 **"not able to use fish audio - asking for payment … S2.1 pro is free for

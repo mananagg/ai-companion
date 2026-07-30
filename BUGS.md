@@ -10,6 +10,28 @@ Format: **symptom** → root cause → fix → why this fix.
 
 ## 2026-07-30
 
+### The wake word had nothing to wake
+**Symptom:** enrolled, enabled, said "Hey Myra" — nothing. And starting her
+from a terminal to test it defeats the point: she's already awake.
+**Cause:** she only ever ran as a foreground script. A wake word is only
+meaningful if the process is ALREADY RUNNING and asleep before you speak.
+**Fix:** `core/service.py` + `run.py --install-service` — a launchd
+LaunchAgent that starts her at login, restarts her if she dies, keeps her
+resident with no terminal, and boots her straight into the asleep state.
+**Why launchd and not a login item or a `nohup`:** launchd owns process
+lifecycle on macOS — it restarts on crash, throttles crash-loops, and
+survives logout. A backgrounded shell job dies with the terminal, which is
+exactly the problem.
+**Guard:** `--install-service` refuses to install while `wake.enabled` is
+false, because a background service without the gate would listen and answer
+everything it hears. That is the one configuration that must not be easy to
+create by accident.
+**Known limit:** a launchd agent isn't a GUI app, so macOS may deny the
+microphone without showing a prompt. `--service-status` tails the log and
+calls that out specifically, since it is the failure people will actually
+hit. The real fix is the packaged .app, where TCC behaves normally.
+
+
 ### Her voice changed mid-reply
 **Symptom:** Fish spoke a few words in one voice, then switched, repeatedly.
 **Cause:** `tts.fish.voice_id` was empty. Without a `reference_id` Fish picks
