@@ -336,6 +336,18 @@ music:
     client_secret_env: SPOTIFY_CLIENT_SECRET
 
 
+# ----------------------------- RING OVERLAY -----------------------------
+# Drawn by the core itself (PyObjC/AppKit), not a separate app. That means it
+# quits when she quits — no orphan ring on screen, no second process fighting
+# for the microphone, no Xcode rebuild to change how it looks.
+# Brightness is presence: dim = asleep, bright = with you.
+overlay:
+  enabled: true
+  width: 230
+  height: 150
+  margin: 16                   # distance from the bottom-right corner
+
+
 agent:
   enabled: true
   workspace: ~/.ai-companion/workspace   # the agent's sandbox; writes here run freely

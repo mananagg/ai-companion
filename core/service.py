@@ -106,6 +106,20 @@ def install_ui() -> bool:
     return True
 
 
+def _remove_legacy_ui_agent():
+    """Unload the old Swift-app LaunchAgent if it's still installed.
+
+    It's the thing that left a ring on screen after MYRA was gone and spawned
+    a second core. Removing it here means upgrading doesn't leave a ghost.
+    """
+    path = _ui_plist_path()
+    subprocess.run(["launchctl", "unload", "-w", path], capture_output=True)
+    if os.path.exists(path):
+        os.remove(path)
+        print("[ removed the old separate ring agent — the core draws its "
+              "own now ]")
+
+
 def install() -> int:
     repo, plist_path, logs = _paths()
     os.makedirs(os.path.dirname(plist_path), exist_ok=True)
@@ -154,7 +168,10 @@ def install() -> int:
         print(f"launchctl load failed: {(r.stderr or '').strip()}")
         return 1
 
-    ui_ok = install_ui()
+    # No separate ring agent any more — the core draws its own ring, so it
+    # starts and stops with her. install_ui() is kept only to REMOVE a stale
+    # agent from the old Swift-app setup.
+    _remove_legacy_ui_agent()
     print(f"""
 Installed. She now starts at login and stays resident, asleep.
 
@@ -162,7 +179,8 @@ Installed. She now starts at login and stays resident, asleep.
   logs  : {logs}/myra.log
 
 Say "Hey Myra" — no terminal needed.
-The ring shows presence: faint = not running, dim = asleep, bright = awake.{"" if ui_ok else chr(10) + "(No ring app found — build it once in Xcode, see mac/README.md.)"}
+The ring shows presence: dim = asleep, bright = awake. It is drawn by the
+core itself, so it disappears when she does.
 
 If she never answers, check the log first; the usual cause is microphone
 permission, because a background agent doesn't always get the normal prompt:

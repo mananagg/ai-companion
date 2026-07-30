@@ -787,11 +787,18 @@ class StreamingPipelineEngine(_DeterministicCommands, DialogueEngine):
             self._greet()
         try:
             while True:
+                # Service the ring's window events. No-op unless the overlay
+                # is on; must happen on this (main) thread because AppKit is
+                # not thread-safe.
+                if hasattr(self.sink, "pump"):
+                    self.sink.pump()
                 self._one_turn()
         except KeyboardInterrupt:
             print("\n[ goodbye ]")
         finally:
             self.mic.stop()
+            if hasattr(self.sink, "stop"):
+                self.sink.stop()      # takes the ring down with her
 
     def _greet(self):
         """Speak a brief warm hello on launch (the app opens and Myra greets).

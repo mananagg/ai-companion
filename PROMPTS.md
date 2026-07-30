@@ -12,6 +12,12 @@ link to the code or to [BUGS.md](BUGS.md) where the reasoning lives.
 
 ## 2026-07-30
 
+**"Why are we using xcode at all for the UI? … Need to kill this current
+ring."**
+→ Killed it, and removed the reason it existed: `core/overlay.py` draws the
+ring in-process with PyObjC. No Xcode, no second process, no orphan.
+
+
 **"The UI service is not working … the UI is not popping up"**
 → Everything was working except the app was never launched.
 `--install-service` now installs the ring too; `--service-status` reports the

@@ -33,6 +33,18 @@ Watch what she's doing without a terminal attached:
 tail -f ~/.ai-companion/logs/myra.log
 ```
 
+## Killing a stuck ring
+
+The ring is drawn by the core now, so it dies with her. If an OLD Swift-app
+ring is still on screen from a previous install:
+
+```bash
+launchctl unload -w ~/Library/LaunchAgents/com.myra.ring.plist
+pkill -9 -f "Companion.app/Contents/MacOS/Companion"
+```
+
+`pkill -f run.py` will not touch it — it's a different process.
+
 ## Setup and inspection
 
 ```bash

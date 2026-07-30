@@ -25,3 +25,8 @@ speexdsp             # A1.5 acoustic echo cancellation (requires `brew install s
 yfinance             # live stock quotes (stock_price tool)
 silero-vad           # neural VAD: only human speech opens the mic gate
 anthropic            # cloud Thinker (optional; key in Keychain 'myra-anthropic')
+
+# The ring overlay, drawn by the core itself instead of a separate Swift app
+# (see core/overlay.py for why). macOS only; the core runs headless without it.
+pyobjc-framework-Cocoa
+pyobjc-framework-Quartz

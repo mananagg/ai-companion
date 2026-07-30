@@ -10,6 +10,22 @@ Format: **symptom** → root cause → fix → why this fix.
 
 ## 2026-07-30
 
+### The ring outlived MYRA and couldn't be killed
+**Symptom:** ring stuck bottom-right after she slept/quit. `pkill -9 -f
+"run.py"` did nothing.
+**Cause:** the ring was a *separate Swift app*, so it had its own lifecycle,
+its own process name, and its own launchd agent restarting it. Killing the
+core was never going to touch it.
+**Fix:** the core now draws the ring itself, in Python via PyObjC/AppKit
+(`core/overlay.py`). Same process, same lifetime.
+**Why this over fixing the Swift app:** the separate app caused three bugs,
+not one — it outlived the core, it spawned a SECOND core when it couldn't
+find one (two MYRAs on one microphone), and every change needed an Xcode
+rebuild, so a stale binary kept old behaviour no matter what the source said.
+In-process removes all three by construction rather than patching each.
+Xcode was never a requirement — it was a habit, and it cost more than it gave.
+
+
 ### She greeted at boot while supposedly asleep
 **Symptom:** as a login service she'd say "Hey Manan, how's your day going?"
 on launch — before any wake word. Made waking look slow and broken, because

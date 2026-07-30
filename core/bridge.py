@@ -155,9 +155,57 @@ class WebSocketBridge(EventSink):
             return None
 
 
+class RingSink(EventSink):
+    """Wraps another sink and mirrors state changes onto the in-process ring.
+
+    A wrapper rather than a branch inside the dialogue engine: the engine
+    already emits exactly the events the ring needs, so the ring is just
+    another listener. Keeps the WebSocket bridge working unchanged for
+    anything else that wants to attach.
+    """
+
+    def __init__(self, inner: EventSink, ring):
+        self._inner, self._ring = inner, ring
+
+    def emit(self, event: dict) -> None:
+        try:
+            if event.get("type") == "state":
+                self._ring.set_state(event.get("value", "idle"))
+        except Exception:
+            pass                      # the ring must never break the voice loop
+        self._inner.emit(event)
+
+    def start(self):
+        if hasattr(self._inner, "start"):
+            self._inner.start()
+
+    def stop(self):
+        try:
+            self._ring.stop()
+        finally:
+            if hasattr(self._inner, "stop"):
+                self._inner.stop()
+
+    def pump(self):
+        self._ring.pump()
+
+
 def build_sink(cfg) -> EventSink:
     u = cfg.section("ui")
-    if not u.get("enabled", False):
-        return NullSink()
-    return WebSocketBridge(host=u.get("host", "127.0.0.1"),
-                           port=int(u.get("port", 8765)))
+    inner = NullSink() if not u.get("enabled", False) else WebSocketBridge(
+        host=u.get("host", "127.0.0.1"), port=int(u.get("port", 8765)))
+
+    # The ring is drawn by THIS process, so it lives and dies with her — no
+    # separate app to outlive the core, fight for the mic, or need rebuilding.
+    o = cfg.section("overlay")
+    if o.get("enabled", True):
+        from .overlay import RingOverlay, available
+        if available():
+            ring = RingOverlay(cfg)
+            if ring.start():
+                print("[ ring: drawn in-process (no Xcode, quits with her) ]")
+                return RingSink(inner, ring)
+        else:
+            print("[ ring: pyobjc missing — run: "
+                  "pip install pyobjc-framework-Cocoa pyobjc-framework-Quartz ]")
+    return inner
