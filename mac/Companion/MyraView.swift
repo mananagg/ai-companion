@@ -42,12 +42,15 @@ struct MyraView: View {
 
     var body: some View {
         ZStack {
-            // Soft outer glow — inset proportions keep it from touching the
-            // frame edge, so there's no rectangular halo / box.
+            // Glow. A 6pt stroke blurred by 8 spreads well past the 2.6pt
+            // line, so it reads as a grey shadow smeared along the whole
+            // circumference rather than light coming off it. Keeping the glow
+            // THINNER than the line and blurring it less makes it hug the
+            // curve — the line looks lit instead of dirty.
             RingShape(morph: 0, phase: 0, amp: 0)
-                .stroke(tint.opacity(0.30 * intensity),
-                        style: StrokeStyle(lineWidth: 6, lineCap: .round, lineJoin: .round))
-                .blur(radius: 8)
+                .stroke(tint.opacity(0.22 * intensity),
+                        style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
+                .blur(radius: 3.5)
             // Crisp gradient line.
             RingShape(morph: 0, phase: 0, amp: 0)
                 .stroke(
@@ -59,6 +62,11 @@ struct MyraView: View {
                     style: StrokeStyle(lineWidth: 2.6, lineCap: .round, lineJoin: .round)
                 )
         }
+        // Additive blending: the glow ADDS light instead of painting a
+        // semi-opaque grey over the transparent background, which is what
+        // made the halo look like a shadow on any light-coloured window.
+        .compositingGroup()
+        .blendMode(.plusLighter)
         .frame(width: 230, height: 150)              // generous transparent margin
         .background(Color.clear)
         .animation(.easeInOut(duration: 0.45), value: bridge.state)

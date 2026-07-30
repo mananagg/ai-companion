@@ -10,6 +10,45 @@ Format: **symptom** → root cause → fix → why this fix.
 
 ## 2026-07-30
 
+### She greeted at boot while supposedly asleep
+**Symptom:** as a login service she'd say "Hey Manan, how's your day going?"
+on launch — before any wake word. Made waking look slow and broken, because
+she was already talking.
+**Cause:** `run()` called `_greet()` unconditionally. Correct when the app was
+launched by hand; wrong for a service that boots whenever the Mac does.
+**Fix:** with the wake gate armed she boots silent into the resting state.
+**Why it matters beyond noise:** greeting while "asleep" is a lie about her
+state. The whole privacy claim is that asleep means not listening, so she
+must not act awake.
+
+### The ring stayed lit after the conversation ended
+**Symptom:** UI never went back to resting once you stopped talking.
+**Cause:** turn-end emitted a hardcoded `idle`; nothing ever emitted `asleep`
+again after the wake session lapsed.
+**Fix:** `_rest_state()` — every between-turns emission now reports `asleep`
+when the session has expired, `idle` otherwise.
+
+### Restart loop: two cores fighting for the microphone
+**Symptom:** 5 × "loading models" in the log; slow, erratic waking; follow-ups
+ignored.
+**Cause:** the *running* `Companion.app` was a build from before the
+attach-first fix, so it still spawned its own core alongside the launchd
+service. Two processes on one mic; one dies; KeepAlive restarts it; repeat.
+**Fix (code):** already shipped — the app probes the bridge and attaches.
+**Fix (action):** the app has to be REBUILT; a stale binary keeps the old
+behaviour no matter what the source says.
+**Lesson:** when the symptom is "everything is slow and flaky", count the
+processes before tuning anything.
+
+### Ring looked like it had a shadow
+**Symptom:** a grey smear along the circumference.
+**Cause:** the glow was a 6pt stroke blurred by 8 — far wider than the 2.6pt
+line — painted as semi-opaque colour, so it read as dirt rather than light.
+**Fix:** glow now thinner than the line (2.2pt, blur 3.5) and composited with
+`.plusLighter`, so it ADDS light instead of laying grey over whatever is
+behind the transparent panel.
+
+
 ### The ring never appeared, even though everything worked
 **Symptom:** said "Hey Myra", she woke and answered — no UI.
 **Cause:** nothing was wrong. The service was running (PID 40268), the bridge

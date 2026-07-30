@@ -700,6 +700,16 @@ class _DeterministicCommands:
                 return True
         return False
 
+    def _rest_state(self) -> str:
+        """What the ring should show between turns: `asleep` once the wake
+        session has lapsed, otherwise `idle`. Without this the ring stayed lit
+        after a conversation ended and never told you she'd gone back to
+        resting."""
+        gate = getattr(self, "wake", None)
+        if gate is not None and gate.enabled and not gate.awake:
+            return "asleep"
+        return "idle"
+
     def _try_command(self, text: str):
         """Deterministic path: obvious commands run with no model at all.
 
@@ -765,7 +775,16 @@ class StreamingPipelineEngine(_DeterministicCommands, DialogueEngine):
         self.mic.start()
         mode = "half-duplex" if self.half_duplex else "barge-in"
         print(f"\n[ listening ({mode}) — speak naturally, Ctrl+C to quit ]\n")
-        self._greet()
+        gate = getattr(self, "wake", None)
+        if gate is not None and gate.enabled:
+            # Asleep means asleep. As a login service she boots whenever the
+            # Mac does, and greeting then is both startling and a lie about
+            # her state — she isn't listening yet. Show the resting ring and
+            # wait for the phrase.
+            print(f"[ asleep — say {gate.phrase!r} to wake her ]")
+            self.sink.emit({"type": "state", "value": "asleep"})
+        else:
+            self._greet()
         try:
             while True:
                 self._one_turn()
@@ -819,7 +838,7 @@ class StreamingPipelineEngine(_DeterministicCommands, DialogueEngine):
         except Exception as e:
             print(f"[ greet skipped: {e} ]")
         finally:
-            self.sink.emit({"type": "state", "value": "idle"})
+            self.sink.emit({"type": "state", "value": self._rest_state()})
 
     def _silence_turn(self):
         """The user went quiet mid-conversation. Let MYRA read the moment:
@@ -865,7 +884,7 @@ class StreamingPipelineEngine(_DeterministicCommands, DialogueEngine):
             self.mic.tts_stopped()
             self.mic.resume()
         self.sink.emit({"type": "ai", "text": spoken})
-        self.sink.emit({"type": "state", "value": "idle"})
+        self.sink.emit({"type": "state", "value": self._rest_state()})
         self.state.end_turn(spoken)
 
     def _tick_jobs(self):
@@ -928,7 +947,7 @@ class StreamingPipelineEngine(_DeterministicCommands, DialogueEngine):
             # Surface misses so the testing transcript shows whether MYRA is
             # mis-hearing / hearing echo vs genuinely idle.
             self.sink.emit({"type": "notice", "text": "(didn't catch that)"})
-            self.sink.emit({"type": "state", "value": "idle"})
+            self.sink.emit({"type": "state", "value": self._rest_state()})
             return
         # WAKE GATE — before anything is printed, stored, or sent. While
         # asleep an overheard sentence is dropped here: it never becomes a
@@ -1026,7 +1045,7 @@ class StreamingPipelineEngine(_DeterministicCommands, DialogueEngine):
         else:
             spoken = _strip_unspeakable(_strip_tool_calls(full)).strip()
         self.sink.emit({"type": "ai", "text": spoken})
-        self.sink.emit({"type": "state", "value": "idle"})
+        self.sink.emit({"type": "state", "value": self._rest_state()})
         self.state.end_turn(spoken)
 
     def _listen_and_transcribe(self) -> str:
