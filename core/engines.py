@@ -1096,6 +1096,107 @@ class ElevenLabsTTS(TTSEngine):
 
 
 # ----------------------------- Memory -----------------------------
+class FishAudioTTS(ElevenLabsTTS):
+    """Fish Audio (S2) — same voice quality tier as ElevenLabs at a fraction
+    of the price, and, unlike ElevenLabs, the underlying models (Fish Speech /
+    OpenAudio) are open weights.
+
+    That second point is the strategic one for MYRA: the voice is where the
+    product's identity lives, and an open model means the voice can eventually
+    run ON the machine with no API in the path at all. Renting a voice forever
+    is the dependency we most need to escape; renting reasoning is far less
+    damaging.
+
+    Subclasses ElevenLabsTTS deliberately — playback, AEC reference feeding,
+    barge-in, resampling and edge fades are all identical and already tuned.
+    Only the HTTP call differs.
+    """
+
+    @staticmethod
+    def _load_key(service="myra-fish", env="FISH_API_KEY") -> str:
+        import os
+        import subprocess
+        key = os.environ.get(env, "").strip()
+        if key:
+            return key
+        try:
+            r = subprocess.run(["security", "find-generic-password",
+                                "-s", service, "-w"],
+                               capture_output=True, text=True, timeout=10)
+            if r.returncode == 0:
+                return r.stdout.strip()
+        except Exception:
+            pass
+        return ""
+
+    def __init__(self, cfg, aec=None):
+        f = cfg.section("tts", "fish")
+        self.api_key = self._load_key(
+            f.get("keychain_service", "myra-fish"),
+            f.get("api_key_env", "FISH_API_KEY"))
+        if not self.api_key:
+            raise RuntimeError(
+                "tts.engine is 'fish' but no API key found. Run:\n"
+                "  security add-generic-password -s myra-fish -a myra "
+                "-w '<YOUR_KEY>'\nor export FISH_API_KEY. Get one at "
+                "fish.audio. Or switch tts.engine back to kokoro.")
+        self.base_url = (f.get("base_url") or "https://api.fish.audio").rstrip("/")
+        self.model_id = f.get("model", "s2")
+        # A cloned/library voice id. Empty uses the account default.
+        self.voice_id = f.get("voice_id", "") or ""
+        self.output_device = resolve_device(f.get("output_device", ""), "output")
+        self._device_sr = _device_rate(self.output_device)
+        print(f"[ audio out: {describe_device(self.output_device, 'output')} "
+              f"@{self._device_sr}Hz (fish model={self.model_id}"
+              + (f" voice={self.voice_id[:8]}…" if self.voice_id else "")
+              + ") ]")
+        self.aec = aec
+
+    def synth(self, text: str, speed: float = None,
+              voice_settings: dict = None):
+        import requests
+        text = (text or "").strip()
+        if not text:
+            return None
+        # Ask for raw PCM at the same rate the ElevenLabs path uses, so the
+        # inherited resample/fade/playback code is unchanged.
+        body = {"text": text, "format": "pcm", "sample_rate": 24000,
+                "latency": "balanced"}
+        if self.voice_id:
+            body["reference_id"] = self.voice_id
+        # Mood mapping: our affect layer speaks ElevenLabs' vocabulary
+        # (stability/style). Fish exposes pace/volume, so translate rather
+        # than dropping the emotion on the floor.
+        if voice_settings:
+            style = float(voice_settings.get("style", 0.0) or 0.0)
+            body["prosody"] = {"speed": round(1.0 + 0.15 * style, 3)}
+        if speed:
+            body.setdefault("prosody", {})["speed"] = round(float(speed), 3)
+        try:
+            r = requests.post(
+                f"{self.base_url}/v1/tts",
+                headers={"Authorization": f"Bearer {self.api_key}",
+                         "model": self.model_id},
+                json=body, timeout=25)
+            r.raise_for_status()
+            samples = np.frombuffer(r.content, dtype=np.int16) \
+                .astype(np.float32) / 32768.0
+            if not len(samples):
+                return None
+            samples, out_sr = _match_device_rate(samples, 24000,
+                                                 self._device_sr)
+            n = min(int(out_sr * 0.008), len(samples) // 4)
+            if n > 0:
+                ramp = np.linspace(0.0, 1.0, n, dtype=np.float32)
+                samples = samples.copy()
+                samples[:n] *= ramp
+                samples[-n:] *= ramp[::-1]
+            return (samples, out_sr)
+        except Exception as e:
+            print(f"[ tts: fish failed ({e}) ]")
+            return None
+
+
 class SimpleMemory(Memory):
     """Plaintext JSON conversation log. Stage A2 replaces this with an
     encrypted store + vector recall (see blueprint §8.3 and §8.7)."""

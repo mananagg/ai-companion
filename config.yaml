@@ -128,6 +128,20 @@ tts:
   # Honest disclosure: ONLY the reply text is sent for synthesis — history,
   # memory, and your voice never leave the device. Requires
   # ELEVENLABS_API_KEY env var + tts.engine: elevenlabs.
+  # Fish Audio S2 — ~$15 per 1M chars vs ElevenLabs $60-165, and it won
+  # 60/40 in published blind tests. The reason it matters strategically:
+  # Fish Speech / OpenAudio are OPEN WEIGHTS, so this same voice can later
+  # run on-device with no API in the path. Renting the voice forever is the
+  # dependency worth escaping first.
+  #   security add-generic-password -s myra-fish -a myra -w '<KEY>'
+  fish:
+    model: s2
+    voice_id: ""               # a cloned/library voice; empty = account default
+    keychain_service: myra-fish
+    api_key_env: FISH_API_KEY
+    base_url: https://api.fish.audio
+    output_device: ""          # blank = system default
+
   elevenlabs:
     voice_id: EXAVITQu4vr4xnSDxMaL   # 'Sarah'; browse elevenlabs.io/voices
     model: eleven_flash_v2_5         # lowest-latency tier

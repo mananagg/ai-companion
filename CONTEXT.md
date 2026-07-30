@@ -82,6 +82,37 @@ one is a liability.
   and it is NOT what unblocks the product. The deterministic layer plus a
   cheap frontier API is.
 
+## "Your OS depends on someone else's API" — the answer
+This critique is fair and it needs a real answer, not a promise to train an
+LLM someday. The answer is to own the models that DEFINE Myra and rent the
+one that is interchangeable.
+
+Read the Fish Audio example precisely: they trained a **speech** model
+(~sub-1B params, 10M hours of audio) and now beat ElevenLabs in blind tests
+at a tenth of the price. That is a small team and single-digit millions. A
+model competitive with Sonnet 5 on reasoning is two to three orders of
+magnitude more — a different category of company. Conflating the two is how
+this project dies with a half-trained 7B and no product.
+
+So, ours to own (small models, and each one is where identity, latency, or
+privacy actually lives):
+1. **The voice.** Her voice IS the product's face — it's the whole reason
+   *Her* works. Fish Speech / OpenAudio are open weights, so this is
+   fine-tunable now and eventually runs on-device with no API in the path.
+   Start here.
+2. **Wake word + speaker verification.** Tiny by necessity, must be local,
+   and it is the entire privacy story (see below).
+3. **Intent / command classification.** Today it is regex in `commands.yaml`,
+   which works and costs nothing. A small classifier trained on real usage
+   replaces it later and generalises past the patterns we hand-wrote. The
+   data flywheel for this is already running — every logged turn is a label.
+
+Rented, deliberately: **reasoning.** Three engines exist (`mlx`, `anthropic`,
+`openai_compat`) and switching is a config line. That is the honest position:
+no single provider can hold us up, the cheap tier (Kimi K2.6, ~a quarter of
+Sonnet) carries normal conversation, and it degrades to local rather than
+dying. Rent the commodity, own the character.
+
 ## Next: always-on without always-listening (planned, not built)
 Apple's three-stage model, which solves privacy and token cost together:
 **detector** (tiny always-on model on raw audio, no network, no transcript) →

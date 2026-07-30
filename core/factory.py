@@ -6,7 +6,7 @@ import inspect
 from .config import Config
 from .audio import Microphone, EchoCanceller
 from .personality import load_persona
-from .engines import (OpenAICompatLLM, 
+from .engines import (FishAudioTTS, OpenAICompatLLM, 
     FasterWhisperSTT, ParakeetMLXSTT, WhisperMLXSTT,
     MLXLLM, AnthropicLLM, MacSayTTS, KokoroTTS, ElevenLabsTTS, SimpleMemory,
 )
@@ -20,7 +20,8 @@ LLM_REGISTRY = {"mlx": MLXLLM, "anthropic": AnthropicLLM,
 
 
 TTS_REGISTRY = {"mac_say": MacSayTTS, "kokoro": KokoroTTS,
-                "elevenlabs": ElevenLabsTTS}
+                "elevenlabs": ElevenLabsTTS,
+                "fish": FishAudioTTS}
 MEMORY_REGISTRY = {"simple": SimpleMemory, "sqlite": SQLiteMemory}
 DIALOGUE_REGISTRY = {
     "streaming_pipeline": StreamingPipelineEngine,

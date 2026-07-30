@@ -10,6 +10,21 @@ Format: **symptom** → root cause → fix → why this fix.
 
 ## 2026-07-29
 
+### Voice was locked to a single closed vendor
+**Symptom:** the voice — the most identity-critical part of the product — ran
+only through ElevenLabs, at $60–165 per 1M chars, with no self-host path.
+**Cause:** one cloud TTS engine, no alternative implemented.
+**Fix:** added `FishAudioTTS` (S2). ~$15/1M, won 60/40 in published blind
+tests, and Fish Speech / OpenAudio are open weights.
+**Why this one:** price is the small reason; the real reason is that open
+weights mean this same voice can eventually run on-device with no API in the
+path. It subclasses the ElevenLabs engine because playback, AEC reference
+feeding, barge-in, resampling and the 8 ms edge fades are already tuned and
+identical — only the HTTP call differs, so duplicating the rest would just
+create two things to fix. Mood is translated (our affect layer speaks
+ElevenLabs' stability/style vocabulary) rather than dropped.
+
+
 ### Provider lock-in made cost a dead end
 **Symptom:** conversation quality requires a frontier model; Sonnet 5 at
 $2/$10 per Mtok makes a few minutes of talking cost real money; the local 7B
