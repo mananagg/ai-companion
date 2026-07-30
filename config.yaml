@@ -147,7 +147,7 @@ tts:
     # which is already how the TTS boundary works), and there is no SLA, which
     # is exactly why tts.fallback below exists.
     model: s2.1-pro-free
-    voice_id: ""               # a cloned/library voice; empty = account default
+    voice_id: "933563129e564b19a115bedd57b7406a"               # a cloned/library voice; empty = account default
     keychain_service: myra-fish
     api_key_env: FISH_API_KEY
     base_url: https://api.fish.audio

@@ -12,6 +12,19 @@ link to the code or to [BUGS.md](BUGS.md) where the reasoning lives.
 
 ## 2026-07-30
 
+**"The UI service is not working … the UI is not popping up"**
+→ Everything was working except the app was never launched.
+`--install-service` now installs the ring too; `--service-status` reports the
+whole chain.
+
+**"add a cursor afterwards, that takes over the screen, and explains the
+screen to user"** — explain a video/diagram; teach an app by doing.
+→ Researched and planned in [UPCOMING.md](UPCOMING.md). More primitives exist
+than expected (capture, local vision, locate, pointer overlay, bounded
+takeover); what's missing is session continuity and a redaction gate before
+any pixels reach a cloud model.
+
+
 **"I want myra to wake up with wakeword, without having me to run the script
 in terminal again and again"**
 → `core/service.py`: a launchd LaunchAgent. She starts at login and sits

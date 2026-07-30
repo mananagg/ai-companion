@@ -24,6 +24,7 @@ import sys
 from typing import Tuple
 
 LABEL = "com.myra.companion"
+UI_LABEL = "com.myra.ring"
 
 
 def _paths() -> Tuple[str, str, str]:
@@ -41,6 +42,68 @@ def _python(repo: str) -> str:
 def _loaded() -> bool:
     r = subprocess.run(["launchctl", "list"], capture_output=True, text=True)
     return LABEL in (r.stdout or "")
+
+
+def find_ui_app() -> str:
+    """Locate the built ring app.
+
+    The core running headless is only half of "she's on" — with no window
+    there is nothing to look at, which is exactly why the ring never appeared
+    even though the service was healthy and the bridge was open.
+    """
+    import glob
+    candidates = [
+        "/Applications/Companion.app",
+        os.path.expanduser("~/Applications/Companion.app"),
+    ]
+    candidates += sorted(glob.glob(os.path.expanduser(
+        "~/Library/Developer/Xcode/DerivedData/Companion-*/Build/Products/"
+        "*/Companion.app")), reverse=True)
+    for c in candidates:
+        if os.path.isdir(c):
+            return c
+    return ""
+
+
+def _ui_plist_path() -> str:
+    return os.path.expanduser(f"~/Library/LaunchAgents/{UI_LABEL}.plist")
+
+
+def install_ui() -> bool:
+    """Start the ring at login too, and keep it alive.
+
+    Points at the binary inside the bundle rather than `open -a`: `open`
+    exits immediately, so launchd would think the job finished and (with
+    KeepAlive) relaunch it forever.
+    """
+    app = find_ui_app()
+    if not app:
+        print("\n⚠  No built Companion.app found, so there's no ring to show.\n"
+              "   Build it once in Xcode (mac/README.md), then re-run this.\n"
+              "   The core still works headless — you just can't see her.\n")
+        return False
+    binary = os.path.join(app, "Contents", "MacOS", "Companion")
+    if not os.path.exists(binary):
+        print(f"[ ring: {app} has no executable inside — rebuild it ]")
+        return False
+    plist = {
+        "Label": UI_LABEL,
+        "ProgramArguments": [binary],
+        "RunAtLoad": True,
+        "KeepAlive": {"SuccessfulExit": False},
+        "ThrottleInterval": 10,
+    }
+    path = _ui_plist_path()
+    with open(path, "wb") as f:
+        plistlib.dump(plist, f)
+    subprocess.run(["launchctl", "unload", path], capture_output=True)
+    r = subprocess.run(["launchctl", "load", "-w", path],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        print(f"[ ring: launchctl load failed: {(r.stderr or '').strip()} ]")
+        return False
+    print(f"  ring  : {app}")
+    return True
 
 
 def install() -> int:
@@ -91,6 +154,7 @@ def install() -> int:
         print(f"launchctl load failed: {(r.stderr or '').strip()}")
         return 1
 
+    ui_ok = install_ui()
     print(f"""
 Installed. She now starts at login and stays resident, asleep.
 
@@ -98,6 +162,7 @@ Installed. She now starts at login and stays resident, asleep.
   logs  : {logs}/myra.log
 
 Say "Hey Myra" — no terminal needed.
+The ring shows presence: faint = not running, dim = asleep, bright = awake.{"" if ui_ok else chr(10) + "(No ring app found — build it once in Xcode, see mac/README.md.)"}
 
 If she never answers, check the log first; the usual cause is microphone
 permission, because a background agent doesn't always get the normal prompt:
@@ -111,10 +176,10 @@ permission, because a background agent doesn't always get the normal prompt:
 
 def uninstall() -> int:
     _, plist_path, _ = _paths()
-    subprocess.run(["launchctl", "unload", "-w", plist_path],
-                   capture_output=True)
-    if os.path.exists(plist_path):
-        os.remove(plist_path)
+    for path in (plist_path, _ui_plist_path()):
+        subprocess.run(["launchctl", "unload", "-w", path], capture_output=True)
+        if os.path.exists(path):
+            os.remove(path)
     print("Removed. She no longer starts at login.")
     return 0
 
@@ -125,6 +190,18 @@ def status() -> int:
     loaded = _loaded()
     print(f"\nservice installed : {installed}  ({plist_path})")
     print(f"service loaded    : {loaded}")
+    app = find_ui_app()
+    ui_loaded = UI_LABEL in (subprocess.run(["launchctl", "list"],
+                             capture_output=True, text=True).stdout or "")
+    print(f"ring app          : {app or 'NOT BUILT — see mac/README.md'}")
+    print(f"ring running      : {ui_loaded}")
+    import socket
+    s = socket.socket()
+    s.settimeout(1.0)
+    bridge_up = s.connect_ex(("127.0.0.1", 8765)) == 0
+    s.close()
+    print("bridge (port 8765): " + ("open" if bridge_up else
+          "CLOSED — the ring has nothing to attach to"))
 
     try:
         from .config import Config

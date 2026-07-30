@@ -10,6 +10,23 @@ Format: **symptom** → root cause → fix → why this fix.
 
 ## 2026-07-30
 
+### The ring never appeared, even though everything worked
+**Symptom:** said "Hey Myra", she woke and answered — no UI.
+**Cause:** nothing was wrong. The service was running (PID 40268), the bridge
+was open on 8765, and `Companion.app` was built. The app simply **was never
+launched** — installing the core as a login service said nothing about the
+UI, so the ring only existed if you opened Xcode.
+**Fix:** `--install-service` now also installs a second LaunchAgent for the
+ring and reports whether it found a built app. `--service-status` shows all
+four facts at once: service loaded, ring app found, ring running, bridge open.
+**Why point at the binary inside the bundle, not `open -a`:** `open` exits
+immediately, so launchd would see the job finish and — with KeepAlive —
+relaunch it forever.
+**Lesson:** "the wake word doesn't work" was really "there is nothing to look
+at". Status output that answers every link in the chain at once is worth more
+than a better error message on any one of them.
+
+
 ### The ring app would have spawned a SECOND MYRA
 **Symptom:** (caught before it bit) with the launchd service running, opening
 the Swift ring app would start its own Python core.
