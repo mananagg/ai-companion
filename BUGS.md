@@ -10,6 +10,23 @@ Format: **symptom** → root cause → fix → why this fix.
 
 ## 2026-07-29
 
+### "No API key found" when the key was actually there
+**Symptom:** added the Fish Audio key, boot still failed with "no API key
+found".
+**Cause:** the Keychain entry's service name was `-myra-fish` — a stray
+leading hyphen from the add command — so a lookup for `myra-fish` missed. The
+key existed the whole time.
+**Fix:** when a key lookup fails, scan the Keychain for service names that
+RESEMBLE the expected one and name them in the error, with the delete/re-add
+commands. Applied to all four key loaders (Fish, ElevenLabs, Anthropic,
+openai_compat). Only service names are read — never secret values.
+**Why not just accept the lookalike name?** Silently using a key stored under
+a mistyped name hides the mistake and makes behaviour depend on invisible
+state. Failing loudly with the exact diagnosis is better than being clever.
+This is the same lesson as the `BadRequestError` that hid an empty credit
+balance: an error that doesn't say WHY sends you debugging the wrong thing.
+
+
 ### Always-on meant always-transcribing (privacy + cost)
 **Symptom:** to be available she had to run continuously, which meant every
 overheard sentence was transcribed and could reach a model — unaffordable and

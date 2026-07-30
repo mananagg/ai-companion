@@ -487,10 +487,9 @@ class AnthropicLLM(LLMEngine):
         key = self._load_key()
         if not key:
             raise RuntimeError(
-                "llm.engine is 'anthropic' but no API key found. Run:\n"
-                "  security add-generic-password -s myra-anthropic -a myra "
-                "-w '<YOUR_KEY>'\nor export ANTHROPIC_API_KEY, or switch "
-                "llm.engine back to mlx.")
+                _key_help("myra-anthropic", "ANTHROPIC_API_KEY",
+                          "Anthropic")
+                + "\nOr switch llm.engine back to mlx.")
         # Placeholder guard: pasting the literal example into Keychain is a
         # silent 401 later — catch it at boot with an actionable message.
         if not key.startswith("sk-ant-"):
@@ -706,9 +705,7 @@ class OpenAICompatLLM(LLMEngine):
         key = os.environ.get(env, "").strip()
         if not key:
             raise RuntimeError(
-                f"No API key for {m.get('model')}. Store it in the Keychain:\n"
-                f"  security add-generic-password -s {service or 'myra-llm'} "
-                f"-a myra -w '<KEY>'\nor export {env}.")
+                _key_help(service or "myra-llm", env, str(m.get("model"))))
         return key
 
     def reset_cache(self):
@@ -1019,10 +1016,9 @@ class ElevenLabsTTS(TTSEngine):
         self.api_key = self._load_key()
         if not self.api_key:
             raise RuntimeError(
-                "tts.engine is 'elevenlabs' but no API key found. Either "
-                "run:  security add-generic-password -s myra-elevenlabs "
-                "-a myra -w '<YOUR_KEY>'  (recommended), or export "
-                "ELEVENLABS_API_KEY. Or switch tts.engine back to kokoro.")
+                _key_help("myra-elevenlabs", "ELEVENLABS_API_KEY",
+                          "ElevenLabs")
+                + "\nOr switch tts.engine back to kokoro.")
         self.voice_id = e.get("voice_id", "EXAVITQu4vr4xnSDxMaL")  # 'Sarah'
         self.model_id = e.get("model", "eleven_flash_v2_5")        # low latency
         self.output_device = resolve_device(e.get("output_device", ""), "output")
@@ -1137,10 +1133,10 @@ class FishAudioTTS(ElevenLabsTTS):
             f.get("api_key_env", "FISH_API_KEY"))
         if not self.api_key:
             raise RuntimeError(
-                "tts.engine is 'fish' but no API key found. Run:\n"
-                "  security add-generic-password -s myra-fish -a myra "
-                "-w '<YOUR_KEY>'\nor export FISH_API_KEY. Get one at "
-                "fish.audio. Or switch tts.engine back to kokoro.")
+                _key_help(f.get("keychain_service", "myra-fish"),
+                          f.get("api_key_env", "FISH_API_KEY"),
+                          "Fish Audio (get one at fish.audio)")
+                + "\nOr switch tts.engine back to kokoro.")
         self.base_url = (f.get("base_url") or "https://api.fish.audio").rstrip("/")
         self.model_id = f.get("model", "s2")
         # A cloned/library voice id. Empty uses the account default.
@@ -1226,6 +1222,54 @@ class SimpleMemory(Memory):
         self._msgs.append({"role": role, "content": content})
         with open(self.path, "w") as f:
             json.dump(self._msgs, f, indent=2)
+
+
+def _keychain_lookalikes(expected: str):
+    """Service names in the Keychain that resemble `expected`.
+
+    A mistyped `security add-generic-password -s` (a stray leading hyphen, an
+    underscore, a plural) stores the key under a name nothing will ever look
+    up, and the only symptom is "no API key found" — which sends you hunting
+    for a problem in the wrong place. So when a lookup fails, say what IS
+    there. Only service names are read; secrets are never touched.
+    """
+    import re
+    import subprocess
+    try:
+        r = subprocess.run(["security", "dump-keychain"],
+                           capture_output=True, text=True, timeout=15)
+    except Exception:
+        return []
+    if r.returncode != 0:
+        return []
+    core = re.sub(r"[^a-z0-9]", "", (expected or "").lower())
+    found = set()
+    for name in re.findall(r'"svce"<blob>="([^"]*)"', r.stdout or ""):
+        squashed = re.sub(r"[^a-z0-9]", "", name.lower())
+        if core and (core in squashed or squashed in core) and name != expected:
+            found.add(name)
+    return sorted(found)
+
+
+def _key_help(expected_service: str, env: str, what: str) -> str:
+    """A key-not-found message that actually helps."""
+    msg = [f"No API key found for {what}.",
+           f"  security add-generic-password -s {expected_service} -a myra "
+           f"-w '<YOUR_KEY>'",
+           f"or export {env}."]
+    near = _keychain_lookalikes(expected_service)
+    if near:
+        msg.insert(1, "")
+        msg.insert(2, "The Keychain DOES hold a similar entry, so the key is "
+                      "probably stored under a mistyped name:")
+        for n in near:
+            msg.insert(3, f"    found: {n!r}   expected: "
+                          f"{expected_service!r}")
+        msg.insert(3 + len(near), "Delete the bad one and re-add it:")
+        msg.insert(4 + len(near),
+                   f"    security delete-generic-password -s {near[0]!r} "
+                   "-a myra")
+    return "\n".join(msg)
 
 
 def list_voices(cfg) -> int:
