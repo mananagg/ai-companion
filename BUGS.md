@@ -10,6 +10,30 @@ Format: **symptom** → root cause → fix → why this fix.
 
 ## 2026-07-30
 
+### The ring app would have spawned a SECOND MYRA
+**Symptom:** (caught before it bit) with the launchd service running, opening
+the Swift ring app would start its own Python core.
+**Cause:** `AppDelegate` called `core.start()` unconditionally — correct when
+the app was the only way to run her, wrong now that a service owns the
+process.
+**Fix:** attach-first. Probe the bridge port; only spawn a core if nothing
+answers. The service now runs with `--ui` so the bridge is there to attach to.
+**Why it matters:** two cores means two processes holding the microphone and
+two voices answering. This is the kind of bug that looks like "the wake word
+is flaky" and wastes a day.
+
+### Couldn't tell whether she was running
+**Symptom:** no way to know she was up until she spoke.
+**Cause:** the UI had no state for "running but asleep" — `AppState` didn't
+include `asleep`, so the message silently failed to decode and the ring kept
+showing its last state.
+**Fix:** added the case, and drove ring brightness from presence: nearly
+invisible = core not running, dim ember = asleep, full = awake.
+**Why not hide the ring when asleep:** that answers "did she hear me" and
+loses "is she running", which was the actual complaint. One glance now
+answers both.
+
+
 ### The wake word had nothing to wake
 **Symptom:** enrolled, enabled, said "Hey Myra" — nothing. And starting her
 from a terminal to test it defeats the point: she's already awake.

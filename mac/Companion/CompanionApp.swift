@@ -47,14 +47,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.orderFrontRegardless()
         self.panel = panel
 
-        core.start()
-        connectWhenReady(0)
+        // ATTACH-FIRST. With the launchd service installed, a core is already
+        // running and holding the microphone; spawning another here would give
+        // us two MYRAs fighting over the mic and answering in stereo. So try
+        // the bridge first and only start our own core if nothing answers.
+        attachOrStartCore()
 
         // A7: draw the on-screen pointer whenever the core sends one.
         pointObserver = bridge.$pointRequest.sink { [weak self] req in
             guard let self, let r = req else { return }
             self.pointer.show(xFrac: r.x, yFrac: r.y, label: r.label)
         }
+    }
+
+
+    /// Connect to an already-running core if there is one; otherwise start our
+    /// own. Probing the port is cheap and unambiguous — the service either has
+    /// the bridge open or it doesn't.
+    private func attachOrStartCore() {
+        if isCoreListening() {
+            NSLog("[myra] attaching to the running core (launchd service)")
+            connectWhenReady(0)
+            return
+        }
+        NSLog("[myra] no core found — starting one")
+        core.start()
+        connectWhenReady(0)
+    }
+
+    private func isCoreListening(host: String = "127.0.0.1",
+                                 port: UInt16 = 8765) -> Bool {
+        let sock = socket(AF_INET, SOCK_STREAM, 0)
+        guard sock >= 0 else { return false }
+        defer { close(sock) }
+        var addr = sockaddr_in()
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = port.bigEndian
+        inet_pton(AF_INET, host, &addr.sin_addr)
+        let ok = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(sock, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
+            }
+        }
+        return ok
     }
 
     /// Bottom-right, just right of the Dock area.

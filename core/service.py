@@ -62,7 +62,11 @@ def install() -> int:
 
     plist = {
         "Label": LABEL,
-        "ProgramArguments": [_python(repo), os.path.join(repo, "run.py")],
+        # --ui exposes the local WebSocket bridge so the ring app can ATTACH
+        # to this core. Without it the app would spawn a second MYRA and the
+        # two would fight over the microphone.
+        "ProgramArguments": [_python(repo), os.path.join(repo, "run.py"),
+                             "--ui"],
         "WorkingDirectory": repo,
         "RunAtLoad": True,
         # Restart if she dies, but not in a tight loop if she's crash-looping.

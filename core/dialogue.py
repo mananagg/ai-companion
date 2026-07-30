@@ -934,6 +934,10 @@ class StreamingPipelineEngine(_DeterministicCommands, DialogueEngine):
         # asleep an overheard sentence is dropped here: it never becomes a
         # transcript on disk, never reaches a model, never costs a token.
         gate = getattr(self, "wake", None)
+        if gate is not None and gate.enabled and not gate.awake:
+            # Tell the UI she's alive but sleeping — "is she running?" must be
+            # answerable without saying the wake word.
+            self.sink.emit({"type": "state", "value": "asleep"})
         if gate is not None and gate.enabled:
             raw_audio = getattr(self.mic, "last_utterance", None)
             if not gate.allow(text, raw_audio, self.sr):

@@ -5,7 +5,12 @@ import Combine
 /// Thin adapter — all intelligence lives in the portable core.
 @MainActor
 final class BridgeClient: ObservableObject {
-    enum AppState: String { case idle, listening, thinking, speaking }
+    /// `asleep` is the wake-gated resting state: the core is running and
+    /// healthy but ignoring everything until the wake phrase. It has to be a
+    /// real case — without it the state message silently fails to decode and
+    /// the ring keeps showing whatever it showed last, which is exactly the
+    /// "I can't tell if she's up" problem.
+    enum AppState: String { case idle, listening, thinking, speaking, asleep }
 
     struct Line: Identifiable {
         let id = UUID()
