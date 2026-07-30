@@ -63,12 +63,16 @@ def _parent_death_watchdog():
 
 
 def main():
+    # NB: do NOT re-import Config here. It is already imported at module
+    # level, and a function-local `from core.config import Config` would make
+    # the name local to this whole function — so the `Config.load(args.config)`
+    # further down raises UnboundLocalError on every normal startup. The
+    # heavier imports below stay local because they pull in audio/model deps
+    # that a plain run shouldn't pay for.
     if "--voices" in sys.argv:
-        from core.config import Config
         from core.engines import list_voices
         return list_voices(Config.load("config.yaml"))
     if "--enroll" in sys.argv:
-        from core.config import Config
         from core.wake import enroll
         return 0 if enroll(Config.load("config.yaml")) else 1
     ap = argparse.ArgumentParser()

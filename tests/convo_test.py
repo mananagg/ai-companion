@@ -254,6 +254,26 @@ def main():
           _strip("So can you play some music on Spotify for me?")
           == "can you play some music on Spotify")
 
+    print("\n== 7i. entrypoint: no local import shadows a module-level name ==")
+    # Live regression: a `from core.config import Config` inside main() made
+    # Config function-local, so the later Config.load(args.config) raised
+    # UnboundLocalError on EVERY normal startup — while --voices/--enroll,
+    # which returned before that line, worked fine. Static check, because
+    # importing run.py for real would boot the whole audio stack.
+    import ast as _ast
+    _tree = _ast.parse(open(os.path.join(os.path.dirname(__file__),
+                                         "..", "run.py")).read())
+    _top = {a.asname or a.name.split(".")[0]
+            for n in _tree.body if isinstance(n, (_ast.Import, _ast.ImportFrom))
+            for a in n.names}
+    _shadowed = [(fn.name, a.asname or a.name.split(".")[0])
+                 for fn in _tree.body if isinstance(fn, _ast.FunctionDef)
+                 for n in _ast.walk(fn)
+                 if isinstance(n, (_ast.Import, _ast.ImportFrom))
+                 for a in n.names
+                 if (a.asname or a.name.split(".")[0]) in _top]
+    check("no shadowing local imports in run.py", not _shadowed, str(_shadowed))
+
     print("\n== 8. memory across 'sessions': facts survive a rebuild ==")
     turn("By the way, my favorite tea is oolong.")
     d2 = build(tmp)

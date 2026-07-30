@@ -1,0 +1,123 @@
+# Prompt log
+
+What Manan asked for, in order, and what came of it. Kept because the *asks*
+are the product spec — several of the best architectural decisions here
+(deterministic commands, the wake gate, owning the voice) started as a
+sentence in a message, not as a plan in a doc.
+
+Prompts are recorded close to verbatim where the wording matters. Outcomes
+link to the code or to [BUGS.md](BUGS.md) where the reasoning lives.
+
+---
+
+## 2026-07-29
+
+**"let's do the wake word and speaker verification next"**
+→ `core/wake.py`. Three stages (detector → verifier → activation),
+text-dependent speaker verification, threshold calibrated at enrollment.
+`python run.py --enroll`.
+
+**"how do I check which voice is set for fish audio or elevenlabs … and how
+to change it"** — plus the intent to clone a voice later, after beta.
+→ `python run.py --voices`. Lists the voice in use (`*`) and the alternatives
+for whichever engine is configured.
+
+**"providers are currently consuming so much tokens … I cannot spend $1000s
+just for testing"**
+→ This is the through-line of the whole week. Answer so far: deterministic
+commands (0 tokens), prompt caching, a spend meter, the local/cloud router,
+and a cheaper provider via `openai_compat`.
+
+**"Have we updated our Qwen 2.5-7b yet? … as is, it is useless"**
+→ Upgraded to Qwen3.5-9B-MLX-4bit, plus a documented hardware ladder
+(4B / 9B / 35B-A3B MoE).
+
+**"Give me stats on how many perfectly working agents we have now …"**
+→ Answered honestly: one agent loop (not several), 30 tools, 10 deterministic
+intents, 40 battery checks, **zero** training loops. The tester-agent loop we
+discussed has never been built.
+
+**"let's keep a log of every bug we are encountering and what we are doing to
+solve it, and the reasoning behind it"**
+→ [BUGS.md](BUGS.md). Symptom → cause → fix → *why this fix and not the
+alternative*.
+
+**"check out 'Fish Audio' … 5x cheaper"** — with the strategic point that Fish
+trained their own model, raised $52M, and now competes with the incumbents;
+"with Myra, my aim is exactly that".
+→ `FishAudioTTS` added. Also the pushback in `CONTEXT.md`: Fish trained a
+*speech* model (sub-1B params); an LLM competitive with Sonnet is 2–3 orders
+of magnitude more. Own the small models (voice, wake word, intent), rent
+reasoning.
+
+**"for API call, claude is using too many tokens … can we use kimi3 instead"**
+→ `openai_compat` engine. Kimi K2.6 at $0.55/$2.65 vs Sonnet 5 at $2/$10.
+
+**"if we can use deterministic rules for … notes, playing music, opening a
+file/app … that is a game changer"**
+→ Correct, and now built: `core/commands.py` + `commands:` in config.
+
+**"For myra to be always-on, we had a privacy thought … use Apple's siri model
+(detector, verifier, activation)"**
+→ Became the wake-word design above.
+
+---
+
+## 2026-07-28
+
+**"We cannot ship a product where users have to depend entirely on claude api
+and spend 1000s just to have few minutes conversation"**
+→ Deterministic command layer; the three-tier cost architecture in
+`CONTEXT.md`.
+
+**"my usage credits are gone for API. $5 are used with just little
+conversation. but you said, it'll last super super long"**
+→ Fair criticism; I had not done the arithmetic. Cause was ~4.4k tokens of
+tool schemas + persona re-sent uncached on every call. Prompt caching, spend
+meter, router.
+
+**"Still not opening spotify, not playing any song"** (several rounds)
+→ Root causes, in order found: no `play_music` tool existed at all; patterns
+too rigid for speech; patterns anchored against whole utterances. All in
+BUGS.md.
+
+**"the local model is really dumb … hallucinating everything"**
+→ True. Led to the deterministic layer, the honesty-gate widening, and
+eventually the model upgrade.
+
+---
+
+## 2026-07-27 and earlier
+
+**"Read CONTEXT.md, CLAUDE.md, and the blueprint, then let's continue from
+Stage A1"** — the session opener.
+
+**"the voice is very robotic"** / **"it takes phantom input when I'm silent"**
+→ A1.5: Kokoro, Silero VAD, echo cancellation.
+
+**"why are we hardcoding airpods? the user should be able to connect with any
+audio device"**
+→ Device selection by config, no hardcoded names. This became a standing rule.
+
+**"I want to achieve that [interactive, not one-message-at-a-time]"**
+→ Full-duplex engine, barge-in.
+
+**"Make sure these commands are safe … no reading into passwords, no history
+check, no cache read"**
+→ The security cage: deny zones, confirm-before-harm, tamper-evident audit
+log. Standing constraint on everything since.
+
+**"Think of yourself as the best software engineer on planet earth … We need
+to ship beta version today"**
+→ Beta packaging pass; README honesty section.
+
+**"Myra got the wrong price again"** (repeatedly)
+→ The deterministic-prefetch pattern: code fetches authoritative data, the
+model only phrases it. Now the core reliability principle.
+
+**"why do I have to write duplex again and again, why can't we make it full
+duplex by default?"**
+→ Made default.
+
+**"Don't give me deep/detailed explanations. Stay precise, concise."**
+→ Standing instruction on how these replies should read.

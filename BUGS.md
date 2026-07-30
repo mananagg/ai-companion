@@ -10,6 +10,24 @@ Format: **symptom** → root cause → fix → why this fix.
 
 ## 2026-07-29
 
+### Every normal startup crashed with UnboundLocalError
+**Symptom:** `python run.py` died at `cfg = Config.load(args.config)` —
+"cannot access local variable 'Config'". `--voices` and `--enroll` worked.
+**Cause:** *self-inflicted.* Adding the `--voices`/`--enroll` branches, I
+wrote `from core.config import Config` inside `main()`. Python then treats
+`Config` as local to the WHOLE function, so the module-level import is
+shadowed and the later use fails — even though the import line sits above it,
+it never runs on the normal path.
+**Fix:** dropped the redundant local imports (`Config` was already at module
+level). The heavy ones (`list_voices`, `enroll`) stay local so a plain run
+doesn't pay for audio/model deps.
+**Why it survived testing:** the new flags returned *before* the crash line,
+and the battery calls `build_dialogue` directly rather than `main()` — so
+nothing exercised the normal entrypoint. Added a static check to the battery
+for any function-local import that shadows a module-level name, since the
+real failure was "the entrypoint had no test at all", not this one typo.
+
+
 ### "No API key found" when the key was actually there
 **Symptom:** added the Fish Audio key, boot still failed with "no API key
 found".
