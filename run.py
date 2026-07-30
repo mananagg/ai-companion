@@ -4,6 +4,7 @@
   python run.py          # voice mode (mic + TTS)
   python run.py --enroll # record your wake-word voiceprint (do this first)
   python run.py --voices # show the current voice + what else is available
+  python run.py --audition # hear each voice speak the same line, then choose
   python run.py --text   # text harness: same brain, keyboard I/O — for
                          # debugging conversation/tool/memory behavior
                          # without the audio stack
@@ -69,6 +70,11 @@ def main():
     # further down raises UnboundLocalError on every normal startup. The
     # heavier imports below stay local because they pull in audio/model deps
     # that a plain run shouldn't pay for.
+    if "--audition" in sys.argv:
+        from core.engines import audition_voices
+        extra = [a for a in sys.argv[2:] if not a.startswith("-")]
+        return audition_voices(Config.load("config.yaml"),
+                               " ".join(extra) or None)
     if "--voices" in sys.argv:
         from core.engines import list_voices
         return list_voices(Config.load("config.yaml"))

@@ -223,13 +223,13 @@ commands:
   intents:
     - name: play_specific
       patterns:
-        - "^(?:hey\\s+)?(?:myra[,\\s]+)?(?:can|could|would|will)?\\s*(?:you\\s+)?(?:please\\s+)?play\\s+(?!(?:some|any|a\\s+few|random)?\\s*(?:music|songs?|tunes|something|anything)\\b)(?P<query>.+?)\\s+(?:on|in|through)\\s+(?P<app>spotify|apple music|music)\\s*$"
+        - "^(?:hey\\s+)?(?:myra[,\\s]+)?(?:can|could|would|will)?\\s*(?:you\\s+)?(?:please\\s+)?play\\s+(?!(?:some|any|a\\s+few|random)?\\s*(?:music|songs?|tunes|something|anything)\\b)(?P<query>.+?)\\s+(?:on|in|through)\\s+(?P<app>spotify|apple music|apple|itunes|music|amazon music|amazon|youtube music|youtube|tidal)\\s*$"
       tool: play_music
       args: {query: "{query}", app: "{app}"}
       say: "{result}"
     - name: play_anything
       patterns:
-        - "^(?:hey\\s+)?(?:myra[,\\s]+)?(?:can|could|would|will)?\\s*(?:you\\s+)?(?:please\\s+)?play\\s+(?:some\\s+)?(?:music|songs?|tunes|something)(?:\\s+(?:on|in)\\s+(?P<app>spotify|apple music|music))?\\s*$"
+        - "^(?:hey\\s+)?(?:myra[,\\s]+)?(?:can|could|would|will)?\\s*(?:you\\s+)?(?:please\\s+)?play\\s+(?:some\\s+)?(?:music|songs?|tunes|something)(?:\\s+(?:on|in)\\s+(?P<app>spotify|apple music|apple|itunes|music|amazon music|amazon|youtube music|youtube|tidal))?\\s*$"
       tool: play_music
       args: {app: "{app}"}
       say: "{result}"
@@ -238,6 +238,19 @@ commands:
         - "^(?:hey\\s+)?(?:myra[,\\s]+)?(?:can|could)?\\s*(?:you\\s+)?(?:please\\s+)?(?:pause|stop)\\s+(?:the\\s+)?(?:music|song|playback|spotify)\\s*$"
       tool: play_music
       args: {action: "pause"}
+      say: "{result}"
+    - name: previous_track
+      patterns:
+        - "^(?:hey\\s+)?(?:myra[,\\s]+)?(?:go\\s+)?(?:back|previous|prev)(?:\\s+(?:song|track|one))?\\s*$"
+        - "^(?:play\\s+)?(?:the\\s+)?previous(?:\\s+(?:song|track|one))?\\s*$"
+      tool: play_music
+      args: {action: "previous"}
+      say: "{result}"
+    - name: resume_music
+      patterns:
+        - "^(?:hey\\s+)?(?:myra[,\\s]+)?(?:resume|unpause|keep playing|continue)(?:\\s+(?:the\\s+)?(?:music|song|playback))?\\s*$"
+      tool: play_music
+      args: {action: "play"}
       say: "{result}"
     - name: next_track
       patterns:
@@ -300,6 +313,27 @@ wake:
   max_phrase_edits: 2          # STT slack: "hey mira", "hey myrrh"
   profile_path: ~/.ai-companion/voiceprint.json
   explain: true                # log wake/reject decisions while tuning
+
+
+# ----------------------------- MUSIC -----------------------------
+# The goal of "play X" is to HEAR X. Opening a search page is a failure with
+# extra steps, so we resolve the track inside the player and verify playback
+# before saying it's playing.
+#
+# Spotify credentials are what make "play <specific song>" work: the desktop
+# app can start any track by URI but cannot search, so without these we can
+# only open a search page. App-only credentials — no user login, no scopes.
+# Create an app at developer.spotify.com/dashboard, then:
+#   security add-generic-password -s myra-spotify-id     -a myra -w 'CLIENT_ID'
+#   security add-generic-password -s myra-spotify-secret -a myra -w 'CLIENT_SECRET'
+music:
+  preferred: [Spotify, Music, YouTube Music]   # tried in this order
+  web_fallback: true            # if no installed app has it, open it on the web
+  spotify:
+    client_id_keychain: myra-spotify-id
+    client_secret_keychain: myra-spotify-secret
+    client_id_env: SPOTIFY_CLIENT_ID
+    client_secret_env: SPOTIFY_CLIENT_SECRET
 
 
 agent:

@@ -8,6 +8,39 @@ Format: **symptom** → root cause → fix → why this fix.
 
 ---
 
+## 2026-07-30
+
+### Her voice changed mid-reply
+**Symptom:** Fish spoke a few words in one voice, then switched, repeatedly.
+**Cause:** `tts.fish.voice_id` was empty. Without a `reference_id` Fish picks
+a voice **per request** — and we synthesise **per sentence** for streaming, so
+every sentence was a different person.
+**Fix:** warn loudly at boot when no voice is set, and add
+`python run.py --audition` to hear each voice speak the same line.
+**Why not just pick one?** The voice is the product's face; that is a taste
+judgement, not an engineering one. Auditioning takes a minute and the choice
+should be heard, not read off a list.
+
+### Spotify searched but never played the song
+**Symptom:** she opened the search results and stopped there.
+**Cause:** we opened `spotify:search:<query>` then called AppleScript `play`,
+which **resumes whatever is already loaded** — it has no relationship to the
+search. The desktop app can start any track by URI but cannot search.
+**Fix:** `core/music.py`. Resolve the query to a `spotify:track:` URI via the
+Web API's app-only credentials flow, then `play track <uri>`, then read back
+what is actually playing before reporting it.
+**Why a module:** routing is the hard part — pick a player, resolve *inside*
+it, verify, and on a miss try the other installed players before the web.
+That is a state machine, not another one-line AppleScript.
+**Design details worth keeping:**
+- Success is only ever reported when the player itself says it's playing.
+- "This player doesn't have the track" and "this player can't be asked"
+  (missing credentials) are **different failures**. The first falls through to
+  the next app; the second surfaces immediately, because wandering to the web
+  would hide a fixable setup problem behind a vague "couldn't find it".
+- Transport (next/previous/pause) targets whichever player is actually
+  playing, so "next" after "play X on Spotify" needs no app named.
+
 ## 2026-07-29
 
 ### Fish Audio refused to speak — asked for payment

@@ -209,71 +209,50 @@ def make_open_app_tool() -> Tool:
     )
 
 
-def make_music_tool() -> Tool:
-    """Play/pause music in Spotify or Apple Music via AppleScript.
+def make_music_tool(cfg=None) -> Tool:
+    """Play/control music across whichever app has the track.
 
-    There was no tool for this at all, so "play some songs on Spotify" had
-    nothing to call — the model narrated opening it and claimed success.
-    AppleScript is the deterministic path: it actually starts playback and
-    reports the track that is now playing.
+    Delegates to core.music, which resolves the query INSIDE the player and
+    verifies playback before reporting it. The old version opened a search
+    page and then called plain `play`, which resumes whatever was already
+    loaded — so the requested song never started.
     """
-    def play_music(query: str = "", app: str = "Spotify",
+    from .music import MusicRouter, installed_apps
+
+    router = None
+
+    def _router():
+        nonlocal router
+        if router is None:
+            from .config import Config
+            router = MusicRouter(cfg or Config.load("config.yaml"))
+        return router
+
+    def play_music(query: str = "", app: str = "",
                    action: str = "play") -> str:
-        app = (app or "Spotify").strip()
-        if app.lower() in ("apple music", "music", "itunes"):
-            app = "Music"
-        elif app.lower() == "spotify":
-            app = "Spotify"
         act = (action or "play").lower()
         try:
-            if act in ("pause", "stop"):
-                subprocess.run(["osascript", "-e",
-                                f'tell application "{app}" to pause'],
-                               check=True, timeout=15, capture_output=True)
-                return f"Paused {app}."
-            if act in ("next", "skip"):
-                subprocess.run(["osascript", "-e",
-                                f'tell application "{app}" to next track'],
-                               check=True, timeout=15, capture_output=True)
-                act = "play"
-            elif act in ("previous", "back"):
-                subprocess.run(["osascript", "-e",
-                                f'tell application "{app}" to previous track'],
-                               check=True, timeout=15, capture_output=True)
-                act = "play"
-            if query and app == "Spotify":
-                # Spotify's search URI opens the results; playback still needs
-                # a play command, so we do both.
-                uri = "spotify:search:" + query.replace(" ", "%20")
-                subprocess.run(["open", uri], check=True, timeout=15,
-                               capture_output=True)
-                time.sleep(2.0)
-            subprocess.run(["osascript", "-e",
-                            f'tell application "{app}" to play'],
-                           check=True, timeout=20, capture_output=True)
-            time.sleep(0.8)
-            info = subprocess.run(
-                ["osascript", "-e",
-                 f'tell application "{app}" to return name of current track '
-                 f'& " by " & artist of current track'],
-                capture_output=True, text=True, timeout=15)
-            now = (info.stdout or "").strip()
-            if query and not now:
-                return (f"Opened a search for '{query}' in {app}, but I "
-                        "couldn't confirm what started playing.")
-            return f"Playing {now} in {app}." if now else f"Playing in {app}."
+            if act in ("pause", "stop", "next", "skip", "previous", "back",
+                       "resume"):
+                return _router().transport(act, app)
+            return _router().play(query, app)
         except Exception as e:
-            return (f"error: couldn't control {app}: {e}. It may not be "
-                    "installed or may need to be opened once first.")
+            return f"error: couldn't control music: {e}"
 
+    apps = ", ".join(installed_apps()) or "none detected"
     return Tool(
         spec=ToolSpec("play_music", base_risk=Risk.ALLOW),
-        description=("Play, pause, or skip music in Spotify or Apple Music. "
-                     "Give `query` to play something specific. Reports the "
-                     "track that is actually playing."),
+        description=(
+            "Play, pause, skip or go back in music. `query` is a song/artist "
+            "— it is resolved inside the player and actually started, not "
+            "just searched. `app` picks a player; omit it to use whichever "
+            f"has the track. Installed here: {apps}. Reports the track that "
+            "is genuinely playing."),
         parameters={"type": "object", "properties": {
-            "query": {"type": "string", "description": "song/artist/playlist"},
-            "app": {"type": "string", "description": "Spotify or Apple Music"},
+            "query": {"type": "string", "description": "song, artist or album"},
+            "app": {"type": "string",
+                    "description": "Spotify | Apple Music | Amazon Music | "
+                                   "YouTube Music"},
             "action": {"type": "string",
                        "description": "play | pause | next | previous"}}},
         fn=play_music,
@@ -613,7 +592,7 @@ def register_macos_tools(reg, cfg, resolve, policy, sink=None):
         "open_app": lambda: make_open_app_tool(),
         "open_path": lambda: make_open_path_tool(resolve),
         "set_volume": lambda: make_volume_tool(),
-        "play_music": lambda: make_music_tool(),
+        "play_music": lambda: make_music_tool(cfg),
         "run_shell": lambda: make_shell_tool(policy),
         "see_screen": lambda: make_see_screen_tool(vision),
         "point_screen": lambda: make_point_screen_tool(vision, sink),

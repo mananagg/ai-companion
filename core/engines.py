@@ -1141,6 +1141,13 @@ class FishAudioTTS(ElevenLabsTTS):
         self.model_id = f.get("model", "s2")
         # A cloned/library voice id. Empty uses the account default.
         self.voice_id = f.get("voice_id", "") or ""
+        if not self.voice_id:
+            # Without a reference_id Fish picks a voice per REQUEST, and we
+            # synthesise per sentence — so her voice changes mid-reply. This
+            # is never what anyone wants; it just isn't an error to Fish.
+            print("[ tts: fish has no voice_id set — her voice will CHANGE "
+                  "between sentences. Pick one with "
+                  "'python run.py --audition' and set tts.fish.voice_id ]")
         self.output_device = resolve_device(f.get("output_device", ""), "output")
         self._device_sr = _device_rate(self.output_device)
         print(f"[ audio out: {describe_device(self.output_device, 'output')} "
@@ -1270,6 +1277,63 @@ def _key_help(expected_service: str, env: str, what: str) -> str:
                    f"    security delete-generic-password -s {near[0]!r} "
                    "-a myra")
     return "\n".join(msg)
+
+
+def audition_voices(cfg, text: str = None) -> int:
+    """Speak the same line in each available voice so you can choose by ear.
+
+    Picking a voice from a list of names is guesswork — and the voice IS the
+    product's face, so it deserves a real comparison rather than a shrug.
+    """
+    import requests
+    engine = cfg.get("tts", "engine")
+    line = text or ("Hey, it's Myra. This is how I'd sound if you picked me. "
+                    "Want me to put some music on?")
+    if engine != "fish":
+        print(f"Audition currently supports the fish engine; tts.engine is "
+              f"{engine!r}.")
+        return 1
+    f = cfg.section("tts", "fish")
+    key = FishAudioTTS._load_key(f.get("keychain_service", "myra-fish"),
+                                 f.get("api_key_env", "FISH_API_KEY"))
+    if not key:
+        print(_key_help(f.get("keychain_service", "myra-fish"),
+                        f.get("api_key_env", "FISH_API_KEY"), "Fish Audio"))
+        return 1
+    base = (f.get("base_url") or "https://api.fish.audio").rstrip("/")
+    try:
+        r = requests.get(f"{base}/model", params={"page_size": 30},
+                         headers={"Authorization": f"Bearer {key}"}, timeout=20)
+        r.raise_for_status()
+        items = r.json()
+        items = items.get("items", items) if isinstance(items, dict) else items
+    except Exception as e:
+        print(f"Couldn't list voices: {e}")
+        return 1
+
+    import threading
+    tts = FishAudioTTS(cfg)
+    print(f"\nAuditioning {len(items or [])} voices. Ctrl-C to stop.\n")
+    for v in items or []:
+        vid = v.get("_id") or v.get("id") or ""
+        name = v.get("title") or v.get("name", "")
+        if not vid:
+            continue
+        print(f"  {vid}  {name}", flush=True)
+        tts.voice_id = vid                  # override per audition
+        try:
+            audio = tts.synth(line)
+            if audio is None:
+                print("      (failed to synthesise)")
+                continue
+            tts.play_audio(audio, threading.Event())
+        except KeyboardInterrupt:
+            print("\nstopped")
+            break
+        except Exception as e:
+            print(f"      (error: {e})")
+    print("\nPut the id you liked in tts.fish.voice_id, then restart.\n")
+    return 0
 
 
 def list_voices(cfg) -> int:

@@ -50,6 +50,29 @@ Add `-U` to update an existing entry instead of creating a duplicate:
 security add-generic-password -U -s myra-fish -a myra -w 'NEW_KEY'
 ```
 
+## Music (so "play X" actually plays X)
+
+Spotify's desktop app can start any track by URI but cannot search, so
+resolving a song name needs app-only API credentials (no user login):
+create an app at developer.spotify.com/dashboard, then:
+
+```bash
+security add-generic-password -s myra-spotify-id     -a myra -w 'CLIENT_ID'
+security add-generic-password -s myra-spotify-secret -a myra -w 'CLIENT_SECRET'
+```
+
+Without these, "play <song>" can only open a search page — and she'll say so.
+
+## Voice
+
+```bash
+.venv/bin/python run.py --audition      # hear every voice say the same line
+.venv/bin/python run.py --audition "your own test sentence"
+```
+
+Then put the id you liked in `tts.fish.voice_id`. An empty `voice_id` makes
+Fish pick a different voice per sentence.
+
 ## Tests
 
 ```bash
