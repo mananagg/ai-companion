@@ -10,6 +10,16 @@ link to the code or to [BUGS.md](BUGS.md) where the reasoning lives.
 
 ---
 
+## 2026-07-31
+
+**"there's the bug ... Myra is not waking up through wakeword"** — with a log
+showing repeated empty transcripts and faster_whisper matmul warnings.
+→ Wake detector was using the main engine's precision-tuned settings (VAD on,
+low no-speech threshold), which discard exactly the marginal audio a detector
+needs. Made configurable + permissive wake profile, plus a fallback to the
+accurate model so the phrase can't be missed. Could not reproduce the empty
+transcripts synthetically — said so rather than claiming a fix.
+
 ## 2026-07-30
 
 **"The ring is not waking up with wakeword. Fix this. Tell me what's the core

@@ -84,6 +84,9 @@ class WhisperMLXSTT(STTEngine):
         w = cfg.section("stt", "whisper_mlx")
         self.repo = w.get("model", "mlx-community/whisper-large-v3-turbo")
         self.language = w.get("language", "en")
+        # Shortest clip worth transcribing. Below this it's a click or a
+        # breath, and Whisper answers those with "Thank you." hallucinations.
+        self.min_seconds = float(w.get("min_seconds", 0.4))
         self._mlx_whisper = __import__("mlx_whisper")
         # Warm the model so the first real utterance isn't slow.
         try:
@@ -94,7 +97,7 @@ class WhisperMLXSTT(STTEngine):
             pass
 
     def transcribe(self, audio: np.ndarray, sample_rate: int) -> str:
-        if len(audio) / float(sample_rate) < 0.4:
+        if len(audio) / float(sample_rate) < self.min_seconds:
             return ""
         r = self._mlx_whisper.transcribe(
             audio.astype(np.float32), path_or_hf_repo=self.repo,
@@ -112,11 +115,21 @@ class FasterWhisperSTT(STTEngine):
         # device="auto": on Apple Silicon this runs on CPU (CTranslate2 has no
         # Metal backend). small.en int8 is the latency/quality sweet spot here.
         # Upgrade path for GPU-speed STT: parakeet-mlx.
+        self.vad_filter = bool(f.get("vad_filter", True))
+        self.no_speech_threshold = float(f.get("no_speech_threshold", 0.6))
+        self.min_seconds = float(f.get("min_seconds", 0.4))
         self.model = WhisperModel(
             f.get("model", "small.en"),
             device="auto",
             compute_type=f.get("compute_type", "int8"),
         )
+        # int8 mel computation trips benign divide-by-zero/overflow warnings
+        # in numpy on quiet frames. They say nothing actionable and flood a
+        # voice console, so silence just these.
+        import warnings as _w
+        _w.filterwarnings("ignore", category=RuntimeWarning,
+                          module="faster_whisper.feature_extractor")
+        np.seterr(divide="ignore", over="ignore", invalid="ignore")
 
     def transcribe(self, audio: np.ndarray, sample_rate: int) -> str:
         # Bail on near-silent blips before they ever reach Whisper — they're
@@ -127,12 +140,15 @@ class FasterWhisperSTT(STTEngine):
             audio.astype(np.float32),
             language=self.language,
             beam_size=1,
-            # faster-whisper's built-in silero VAD: drops non-speech regions
-            # inside the clip before transcription. Massive win on noisy mics.
-            vad_filter=True,
+            # These default to PRECISION, which is right for the main engine:
+            # dropping marginal audio is what stops "Thank you." hallucinations.
+            # A wake detector wants the opposite — missing the phrase is fatal,
+            # while a spurious transcript is harmless because the fuzzy matcher
+            # simply won't match it. Hence config-driven, with the wake profile
+            # setting them permissively.
+            vad_filter=self.vad_filter,
             vad_parameters=dict(min_silence_duration_ms=300),
-            # If Whisper itself thinks a segment is non-speech, trust it.
-            no_speech_threshold=0.6,
+            no_speech_threshold=self.no_speech_threshold,
             # Don't carry transcript context across calls; that's what makes
             # Whisper repeat the same hallucination forever once it gets stuck.
             condition_on_previous_text=False,

@@ -255,7 +255,15 @@ class WakeGate:
             self.keep_awake()
             return True
         if not _fuzzy_contains(text, self.phrase, self.max_edits):
-            return False                    # not addressed to her — stay asleep
+            if self.explain:
+                # Log EVERY rejection with what was actually heard. Without
+                # this, "she didn't wake" is indistinguishable from "she never
+                # heard anything", "she heard something else", and "the phrase
+                # matcher is too strict" — three different bugs with the same
+                # symptom, which is why this took several passes to pin down.
+                print(f"[ wake: stayed asleep — heard {text[:60]!r} "
+                      f"(no {self.phrase!r}) ]")
+            return False
         if self.verify_speaker and self.profile.enrolled() and samples is not None:
             score = self.profile.score(samples, sr)
             if score < self.threshold:

@@ -1000,6 +1000,10 @@ class StreamingPipelineEngine(_DeterministicCommands, DialogueEngine):
                 return
             # Surface misses so the testing transcript shows whether MYRA is
             # mis-hearing / hearing echo vs genuinely idle.
+            gate = getattr(self, "wake", None)
+            if gate is not None and gate.enabled and getattr(
+                    gate, "explain", False):
+                print("[ wake: nothing transcribable in that audio ]")
             self.sink.emit({"type": "notice", "text": "(didn't catch that)"})
             self.sink.emit({"type": "state", "value": self._rest_state()})
             return
@@ -1159,6 +1163,14 @@ class StreamingPipelineEngine(_DeterministicCommands, DialogueEngine):
         cfg.set("stt", "faster_whisper", "model",
                 value=self._cfg.get("wake", "fast_stt_model",
                                     default="tiny.en"))
+        # RECALL over precision. The main engine drops marginal audio to avoid
+        # hallucinating; a wake detector that drops marginal audio simply never
+        # wakes — which is exactly what happened: every utterance came back
+        # empty. A spurious transcript here is harmless, because the fuzzy
+        # phrase matcher won't match it.
+        cfg.set("stt", "faster_whisper", "vad_filter", value=False)
+        cfg.set("stt", "faster_whisper", "no_speech_threshold", value=0.95)
+        cfg.set("stt", "faster_whisper", "min_seconds", value=0.25)
         return cfg
 
     def _listen_and_transcribe(self) -> str:
@@ -1209,7 +1221,19 @@ class StreamingPipelineEngine(_DeterministicCommands, DialogueEngine):
             return ""
         secs = len(audio) / float(self.sr)
         fast = self._wake_stt()
-        text = (fast or self.stt).transcribe(audio, self.sr)
+        if fast is not None:
+            text = fast.transcribe(audio, self.sr)
+            # If the cheap model heard nothing in a clip long enough to be a
+            # real phrase, don't take its word for it — the whole feature
+            # fails closed otherwise. Blips stay cheap; only substantial
+            # audio pays for a second look.
+            if not text.strip() and len(audio) / float(self.sr) >= 0.6:
+                text = self.stt.transcribe(audio, self.sr)
+                if text.strip():
+                    print("[ wake: fast STT missed it; the main model "
+                          f"heard {text[:40]!r} ]")
+        else:
+            text = self.stt.transcribe(audio, self.sr)
         print(f"[ heard {secs:.1f}s → ({len(text)} chars): {text[:60]!r} ]", flush=True)
         return text
 

@@ -8,7 +8,40 @@ Format: **symptom** → root cause → fix → why this fix.
 
 ---
 
-## 2026-07-30
+## 2026-07-31
+
+### Wake never fired: the fast detector returned empty on every utterance
+**Symptom:** `[ heard 1.0s → (0 chars): '' ]` over and over; she never woke.
+**Cause — partly found, partly NOT reproduced.** The wake detector inherited
+the MAIN engine's settings, which are tuned for precision: `vad_filter=True`
+and `no_speech_threshold=0.6` exist to stop "Thank you." hallucinations by
+throwing away marginal audio. For a detector that is exactly backwards —
+discarding marginal audio means never waking. Those are now config-driven and
+the wake profile is permissive (VAD off, threshold 0.95), because a spurious
+transcript here is harmless: the fuzzy matcher simply won't match it.
+**Honest limit:** I could NOT reproduce the empty transcripts synthetically.
+tiny.en handled "hey myra" correctly at every level I tried — tight clips,
+mic-style padding, and peaks from 0.25 down to 0.022. So the settings are a
+real defect but may not be the whole cause.
+**Therefore, a safety net rather than a guess:** if the cheap model returns
+nothing on a clip long enough to be a real phrase (≥0.6s), the accurate model
+gets a second look. The wake word can no longer be missed *because the
+detector shrugged*, whatever the underlying reason. Blips stay cheap.
+**And diagnostics, because three different bugs share one symptom:** every
+rejection now logs what was actually heard. "She didn't wake" could mean she
+heard nothing, heard something else, or heard it and the matcher was too
+strict — previously indistinguishable, which is why this took several passes.
+
+### Self-inflicted: broke WhisperMLXSTT while making settings configurable
+**Symptom:** `AttributeError: 'WhisperMLXSTT' object has no attribute
+'min_seconds'`.
+**Cause:** both STT classes contain the identical guard line
+`if len(audio)/sample_rate < 0.4`. My replacement matched the FIRST one — in
+the wrong class.
+**Fix:** gave WhisperMLXSTT its own configurable `min_seconds`.
+**Lesson:** a string replace against a line that appears in two classes is a
+coin flip. Caught only because a test exercised the main engine.
+
 
 ### The ring never lit up on waking — CORE ISSUE
 **Symptom:** "Hey Myra" woke her, but the ring stayed dim.
