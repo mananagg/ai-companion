@@ -50,41 +50,66 @@ def _ui_plist_path() -> str:
 
 
 def build_app_bundle() -> str:
-    """Wrap the core in a minimal .app so macOS will grant it a microphone.
+    """Wrap the core in a real .app so macOS will grant it a microphone.
 
-    This is the fix for the failure that made the whole feature useless: a
-    bare launchd agent running `python` is not an application, so TCC has
-    nothing to attribute a permission to. It doesn't prompt and it doesn't
-    error — the mic simply returns silence forever, which looks exactly like
-    "she isn't listening". Verified: the foreground process transcribed
-    speech while the service heard nothing at all.
+    The subtlety that cost us several rounds: it is not enough for the bundle
+    to EXIST. TCC attributes a permission to the executable that is actually
+    running, and our first attempt was a shell script that `exec`d the system
+    Python — so the process asking for the mic was Python.framework, not
+    MYRA. macOS duly showed a dialog about *Python*, MYRA never appeared in
+    the Microphone list, and that list has no "+" to add it by hand.
 
-    A bundle with its own identifier and usage description gives TCC
-    something to ask about, and the answer sticks.
+    So the interpreter itself has to live inside the bundle. We copy Apple's
+    framework `Python.app` (already a proper GUI-capable bundle), give it our
+    identity and usage strings, and point it at run.py with PYTHONHOME /
+    PYTHONPATH so it still sees the venv. Verified: arm64, and numpy,
+    sounddevice, AppKit and mlx all import from the copy.
     """
     repo, _, _ = _paths()
     app = os.path.expanduser(f"~/Applications/{APP_NAME}")
-    macos = os.path.join(app, "Contents", "MacOS")
-    os.makedirs(macos, exist_ok=True)
 
-    launcher = os.path.join(macos, "myra")
-    with open(launcher, "w") as f:
-        f.write("#!/bin/sh\n"
-                f'exec "{_python(repo)}" "{os.path.join(repo, "run.py")}" '
-                '--ui "$@"\n')
-    os.chmod(launcher, 0o755)
+    base = subprocess.run(
+        [_python(repo), "-c", "import sys; print(sys.base_prefix)"],
+        capture_output=True, text=True).stdout.strip()
+    template = os.path.join(base, "Resources", "Python.app")
+    if not os.path.isdir(template):
+        print(f"[ service: no Python.app template at {template} — "
+              "falling back to a script launcher (macOS may not prompt "
+              "for the microphone) ]")
+        template = ""
+
+    if os.path.isdir(app):
+        subprocess.run(["rm", "-rf", app], capture_output=True)
+    os.makedirs(os.path.dirname(app), exist_ok=True)
+
+    if template:
+        subprocess.run(["cp", "-R", template, app], check=True)
+        macos = os.path.join(app, "Contents", "MacOS")
+        src = os.path.join(macos, "Python")
+        exe = os.path.join(macos, "MYRA")
+        if os.path.exists(src):
+            os.rename(src, exe)         # the prompt shows the executable name
+        exe_name = "MYRA"
+    else:
+        macos = os.path.join(app, "Contents", "MacOS")
+        os.makedirs(macos, exist_ok=True)
+        exe = os.path.join(macos, "myra")
+        with open(exe, "w") as f:
+            f.write("#!/bin/sh\n"
+                    f'exec "{_python(repo)}" "{os.path.join(repo, "run.py")}"'
+                    ' --ui "$@"\n')
+        os.chmod(exe, 0o755)
+        exe_name = "myra"
 
     info = {
         "CFBundleName": "MYRA",
         "CFBundleDisplayName": "MYRA",
         "CFBundleIdentifier": "com.myra.companion",
-        "CFBundleExecutable": "myra",
+        "CFBundleExecutable": exe_name,
         "CFBundlePackageType": "APPL",
         "CFBundleVersion": "1.0",
         "CFBundleShortVersionString": "1.0",
-        # No Dock icon — she's a background companion, not a window.
-        "LSUIElement": True,
-        # These strings are what macOS shows in the permission prompt.
+        "LSUIElement": True,            # background companion, no Dock icon
         "NSMicrophoneUsageDescription":
             "MYRA listens for her wake word so you can talk to her hands-free.",
         "NSSpeechRecognitionUsageDescription":
@@ -93,20 +118,39 @@ def build_app_bundle() -> str:
     with open(os.path.join(app, "Contents", "Info.plist"), "wb") as f:
         plistlib.dump(info, f)
 
-    # Ad-hoc sign. TCC pins a permission to a CODE IDENTITY; an unsigned
-    # bundle has none, so the microphone request gets attributed to the
-    # Python binary the launcher execs and MYRA never appears in the
-    # Microphone list — which has no "+" to add it by hand.
+    # Copying and editing invalidates the template's signature, and an
+    # unsigned bundle has no code identity for TCC to pin — so re-sign.
     signed = subprocess.run(
         ["codesign", "--force", "--deep", "--sign", "-", app],
         capture_output=True, text=True)
     if signed.returncode != 0:
-        # Never swallow this: a silent failure here is indistinguishable from
-        # "she can't hear", which cost us several rounds already.
         print(f"[ service: codesign FAILED — {signed.stderr.strip()[:160]} ]")
         print("[ service: without a signature macOS will not grant the mic. "
               f"Run:  codesign --force --deep --sign - {app} ]")
     return app
+
+
+def _bundle_exec(app: str) -> str:
+    macos = os.path.join(app, "Contents", "MacOS")
+    for name in ("MYRA", "myra", "Python"):
+        p = os.path.join(macos, name)
+        if os.path.exists(p):
+            return p
+    return os.path.join(macos, "myra")
+
+
+def _bundle_env(repo: str) -> dict:
+    """PYTHONHOME/PYTHONPATH so the in-bundle interpreter finds the venv."""
+    base = subprocess.run(
+        [_python(repo), "-c", "import sys; print(sys.base_prefix)"],
+        capture_output=True, text=True).stdout.strip()
+    site = os.path.join(repo, ".venv", "lib", "python3.11", "site-packages")
+    return {
+        "PATH": "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+        "HOME": os.path.expanduser("~"),
+        "PYTHONHOME": base,
+        "PYTHONPATH": repo + os.pathsep + site,
+    }
 
 
 def _remove_legacy_ui_agent():
@@ -146,8 +190,10 @@ def install() -> int:
         # --ui exposes the local WebSocket bridge so the ring app can ATTACH
         # to this core. Without it the app would spawn a second MYRA and the
         # two would fight over the microphone.
-        "ProgramArguments": [os.path.join(app_path, "Contents", "MacOS",
-                                          "myra")],
+        # Run the interpreter that lives INSIDE the bundle, so TCC sees
+        # MYRA asking for the microphone rather than Python.framework.
+        "ProgramArguments": [_bundle_exec(app_path),
+                             os.path.join(repo, "run.py"), "--ui"],
         "WorkingDirectory": repo,
         "RunAtLoad": True,
         # Restart if she dies, but not in a tight loop if she's crash-looping.
@@ -156,10 +202,7 @@ def install() -> int:
         "StandardOutPath": os.path.join(logs, "myra.log"),
         "StandardErrorPath": os.path.join(logs, "myra.err"),
         "ProcessType": "Interactive",     # don't get throttled like a batch job
-        "EnvironmentVariables": {
-            "PATH": "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-            "HOME": os.path.expanduser("~"),
-        },
+        "EnvironmentVariables": _bundle_env(repo),
     }
     with open(plist_path, "wb") as f:
         plistlib.dump(plist, f)

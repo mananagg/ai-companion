@@ -10,6 +10,33 @@ Format: **symptom** → root cause → fix → why this fix.
 
 ## 2026-07-31
 
+### macOS prompted about "Python", not MYRA
+**Symptom:** launching MYRA.app produced no microphone prompt — instead a
+notice that *Python* contains an Intel component.
+**Two findings:**
+1. The Intel notice is cosmetic. Python is a universal binary and she runs
+   **arm64 natively** (verified: `platform.machine()` = arm64, no Intel-only
+   `.so` in site-packages). macOS is flagging an unused x86 slice in the
+   framework, not anything she uses.
+2. The real problem is what that notice reveals: **macOS saw Python, not
+   MYRA.** Our bundle's executable was a shell script that `exec`d the system
+   interpreter, so the process requesting the mic was Python.framework. TCC
+   attributes to the running executable, so MYRA never appeared in the
+   Microphone list — and that list has no "+" to add it manually.
+**Fix:** the interpreter now lives INSIDE the bundle. We copy Apple's
+framework `Python.app` (already a proper GUI-capable bundle), give it our
+identity and usage strings, rename its executable to MYRA, and point it at
+run.py with PYTHONHOME/PYTHONPATH so the venv still resolves. Verified before
+adopting it: arm64, and numpy, sounddevice, AppKit and mlx all import from
+the copy. Re-signed afterwards, since copying and editing invalidates the
+template's signature.
+**Still open:** granting the permission needs a human. A launchd agent cannot
+raise a dialog, so the app has to be launched once in the foreground.
+**Lesson:** "wrap it in a bundle" was the right idea implemented wrongly. A
+bundle is not a folder layout — it is an identity, and the identity belongs
+to whichever binary actually runs. An `exec` throws it away.
+
+
 ### Cleanup deleted a function that was still called
 **Symptom:** `NameError: name 'build_app_bundle' is not defined` on
 `--install-service`.

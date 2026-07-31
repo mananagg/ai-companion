@@ -12,6 +12,14 @@ link to the code or to [BUGS.md](BUGS.md) where the reasoning lives.
 
 ## 2026-07-31
 
+**"didn't reproduce 'Myra would like to access the microphone' … instead I
+got a notification — Support ending for intel-based apps"**
+→ That notice was the clue: macOS was seeing *Python*, because our bundle's
+executable `exec`d the system interpreter and threw away the app identity.
+The interpreter now lives inside the bundle. (The Intel warning itself is
+cosmetic — she runs arm64 natively.)
+
+
 **"NameError: name 'build_app_bundle' is not defined"**
 → My own cleanup deleted it (it sat inside the line range I removed), and my
 restore silently reverted the code-signing with it. Fixed, and the battery
