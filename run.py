@@ -89,9 +89,9 @@ def _venv_hint(missing: str):
 
 
 def _parent_death_watchdog():
-    """Exit when our parent process (the Swift app) dies. Xcode SIGKILLs the
-    app on Stop, so the app's own cleanup never runs and the core was leaking.
-    This polls the parent PID and exits when it's reparented to launchd (1)."""
+    """Exit when whatever launched us dies, so we never leak an orphan core
+    holding the microphone. Polls the parent PID and exits once we've been
+    reparented."""
     import threading, time
 
     def watch():

@@ -28,7 +28,7 @@ classify() before dispatching a tool, and obeys the verdict.
 """
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
 from typing import Dict, List, Optional, Tuple
 

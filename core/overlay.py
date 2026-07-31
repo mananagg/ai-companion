@@ -27,7 +27,6 @@ presence — faint means resting, bright means she's with you.
 """
 import math
 import threading
-from typing import Optional
 
 _STATE_ALPHA = {          # how present she looks, by state
     "asleep": 0.30,
@@ -79,13 +78,9 @@ class RingOverlay:
             return False
         try:
             import AppKit
-            import objc
-            from Quartz import CGPathCreateMutable  # noqa: F401  (probe)
         except Exception as e:
             print(f"[ ring: unavailable ({e}) ]")
             return False
-
-        import AppKit
 
         state_ref = self
 

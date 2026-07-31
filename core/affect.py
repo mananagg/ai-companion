@@ -19,7 +19,7 @@ LLM-as-judge updater can drop in later behind the same update() call.
 """
 import re
 import time
-from typing import Dict, Optional
+from typing import Dict
 
 DIMS = ("valence", "energy", "intimacy", "warmth", "curiosity", "playfulness")
 

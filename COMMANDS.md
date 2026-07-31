@@ -40,10 +40,10 @@ ring is still on screen from a previous install:
 
 ```bash
 launchctl unload -w ~/Library/LaunchAgents/com.myra.ring.plist
-pkill -9 -f "Companion.app/Contents/MacOS/Companion"
 ```
 
-`pkill -f run.py` will not touch it — it's a different process.
+That agent belonged to the old separate Swift app, which no longer exists —
+the core draws its own ring now, so it always dies with her.
 
 ## Microphone permission (required for the wake word)
 

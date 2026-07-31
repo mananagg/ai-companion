@@ -18,7 +18,7 @@ sensitive actions are never authorized by something the agent read.
 import io
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from html.parser import HTMLParser
 from typing import Callable, Dict, List, Optional
 
@@ -477,7 +477,7 @@ def make_feedback_tool() -> Tool:
 def make_persona_tools(memory, cfg) -> list:
     """Voice control over who she is. Gated by config so a deployment can
     ship a fixed personality (kiosk, kids' mode) by turning these off."""
-    from .personality import (available_presets, learn_style, load_persona,
+    from .personality import (available_presets, learn_style,
                               set_custom_persona)
     out = []
     persona_dir = cfg.get("persona", "dir", default="personas")

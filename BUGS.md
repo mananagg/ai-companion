@@ -10,6 +10,21 @@ Format: **symptom** → root cause → fix → why this fix.
 
 ## 2026-07-31
 
+### No "+" button in the Microphone settings pane
+**Symptom:** the documented fix — add MYRA.app under Privacy & Security >
+Microphone — was impossible: that pane has no "+".
+**Cause:** unlike Accessibility, the Microphone list is not user-editable. It
+shows only apps that have *requested* the mic. So the app has to ask once
+before it can ever be granted, and ours never asked: the bundle was UNSIGNED,
+and TCC pins a permission to a code identity. With none, the request was
+attributed to the Python framework binary that the launcher `exec`s, not to
+MYRA.app — so MYRA never appeared in the list at all.
+**Fix:** ad-hoc code-sign the bundle at build time, giving it the stable
+identity `com.myra.companion`. Launching it once now registers it with TCC.
+**Lesson:** I gave an instruction I had never followed myself. Verifying that
+a UI affordance exists costs one look and would have saved a round trip.
+
+
 ### She woke but never spoke — the service had NO MICROPHONE
 **Symptom:** ring lit on "Hey Myra", then nothing. No audio, no reply, and
 the ring never dimmed.

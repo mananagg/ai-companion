@@ -5,7 +5,6 @@ so the model only loads on first use, then stays resident. Runs fully on
 device — screen contents never leave the machine.
 """
 import threading
-from typing import Optional
 
 
 class VisionModel:

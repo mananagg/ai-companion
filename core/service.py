@@ -44,117 +44,6 @@ def _loaded() -> bool:
     return LABEL in (r.stdout or "")
 
 
-def find_ui_app() -> str:
-    """Locate the built ring app.
-
-    The core running headless is only half of "she's on" — with no window
-    there is nothing to look at, which is exactly why the ring never appeared
-    even though the service was healthy and the bridge was open.
-    """
-    import glob
-    candidates = [
-        "/Applications/Companion.app",
-        os.path.expanduser("~/Applications/Companion.app"),
-    ]
-    candidates += sorted(glob.glob(os.path.expanduser(
-        "~/Library/Developer/Xcode/DerivedData/Companion-*/Build/Products/"
-        "*/Companion.app")), reverse=True)
-    for c in candidates:
-        if os.path.isdir(c):
-            return c
-    return ""
-
-
-def _ui_plist_path() -> str:
-    return os.path.expanduser(f"~/Library/LaunchAgents/{UI_LABEL}.plist")
-
-
-def install_ui() -> bool:
-    """Start the ring at login too, and keep it alive.
-
-    Points at the binary inside the bundle rather than `open -a`: `open`
-    exits immediately, so launchd would think the job finished and (with
-    KeepAlive) relaunch it forever.
-    """
-    app = find_ui_app()
-    if not app:
-        print("\n⚠  No built Companion.app found, so there's no ring to show.\n"
-              "   Build it once in Xcode (mac/README.md), then re-run this.\n"
-              "   The core still works headless — you just can't see her.\n")
-        return False
-    binary = os.path.join(app, "Contents", "MacOS", "Companion")
-    if not os.path.exists(binary):
-        print(f"[ ring: {app} has no executable inside — rebuild it ]")
-        return False
-    plist = {
-        "Label": UI_LABEL,
-        "ProgramArguments": [binary],
-        "RunAtLoad": True,
-        "KeepAlive": {"SuccessfulExit": False},
-        "ThrottleInterval": 10,
-    }
-    path = _ui_plist_path()
-    with open(path, "wb") as f:
-        plistlib.dump(plist, f)
-    subprocess.run(["launchctl", "unload", path], capture_output=True)
-    r = subprocess.run(["launchctl", "load", "-w", path],
-                       capture_output=True, text=True)
-    if r.returncode != 0:
-        print(f"[ ring: launchctl load failed: {(r.stderr or '').strip()} ]")
-        return False
-    print(f"  ring  : {app}")
-    return True
-
-
-APP_NAME = "MYRA.app"
-
-
-def build_app_bundle() -> str:
-    """Wrap the core in a minimal .app so macOS will grant it a microphone.
-
-    This is the fix for the failure that made the whole feature useless: a
-    bare launchd agent running `python` is not an application, so TCC has
-    nothing to attribute a permission to. It doesn't prompt and it doesn't
-    error — the mic simply returns silence forever, which looks exactly like
-    "she isn't listening". Verified: the foreground process transcribed
-    speech while the service heard nothing at all.
-
-    A bundle with its own identifier and usage description gives TCC
-    something to ask about, and the answer sticks.
-    """
-    repo, _, _ = _paths()
-    app = os.path.expanduser(f"~/Applications/{APP_NAME}")
-    macos = os.path.join(app, "Contents", "MacOS")
-    os.makedirs(macos, exist_ok=True)
-
-    launcher = os.path.join(macos, "myra")
-    with open(launcher, "w") as f:
-        f.write("#!/bin/sh\n"
-                f'exec "{_python(repo)}" "{os.path.join(repo, "run.py")}" '
-                '--ui "$@"\n')
-    os.chmod(launcher, 0o755)
-
-    info = {
-        "CFBundleName": "MYRA",
-        "CFBundleDisplayName": "MYRA",
-        "CFBundleIdentifier": "com.myra.companion",
-        "CFBundleExecutable": "myra",
-        "CFBundlePackageType": "APPL",
-        "CFBundleVersion": "1.0",
-        "CFBundleShortVersionString": "1.0",
-        # No Dock icon — she's a background companion, not a window.
-        "LSUIElement": True,
-        # These strings are what macOS shows in the permission prompt.
-        "NSMicrophoneUsageDescription":
-            "MYRA listens for her wake word so you can talk to her hands-free.",
-        "NSSpeechRecognitionUsageDescription":
-            "MYRA transcribes your speech on this Mac to understand you.",
-    }
-    with open(os.path.join(app, "Contents", "Info.plist"), "wb") as f:
-        plistlib.dump(info, f)
-    return app
-
-
 def _remove_legacy_ui_agent():
     """Unload the old Swift-app LaunchAgent if it's still installed.
 
@@ -218,9 +107,7 @@ def install() -> int:
         print(f"launchctl load failed: {(r.stderr or '').strip()}")
         return 1
 
-    # No separate ring agent any more — the core draws its own ring, so it
-    # starts and stops with her. install_ui() is kept only to REMOVE a stale
-    # agent from the old Swift-app setup.
+    # Clear any agent left over from when the ring was a separate Swift app.
     _remove_legacy_ui_agent()
     print(f"""
 Installed. She now starts at login and stays resident, asleep.
@@ -284,11 +171,6 @@ def status() -> int:
     loaded = _loaded()
     print(f"\nservice installed : {installed}  ({plist_path})")
     print(f"service loaded    : {loaded}")
-    app = find_ui_app()
-    ui_loaded = UI_LABEL in (subprocess.run(["launchctl", "list"],
-                             capture_output=True, text=True).stdout or "")
-    print(f"ring app          : {app or 'NOT BUILT — see mac/README.md'}")
-    print(f"ring running      : {ui_loaded}")
     import socket
     s = socket.socket()
     s.settimeout(1.0)

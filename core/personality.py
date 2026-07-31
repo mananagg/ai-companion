@@ -17,7 +17,7 @@ and the list is discovered by scanning the directory. Nothing here hardcodes
 which personalities exist.
 """
 import os
-from typing import Dict, List
+from typing import List
 
 DEFAULT_PERSONA = """\
 You are a warm, perceptive voice companion — closer to a trusted friend than a
@@ -58,15 +58,6 @@ def available_presets(persona_dir: str = "personas") -> List[str]:
         return []
     return sorted(f[:-3] for f in os.listdir(persona_dir)
                   if f.endswith(".md") and not f.startswith("_"))
-
-
-def preset_summaries(persona_dir: str = "personas") -> Dict[str, str]:
-    """name → first line, for answering "who can you be?" out loud."""
-    out = {}
-    for name in available_presets(persona_dir):
-        body = _read(os.path.join(persona_dir, name + ".md"))
-        out[name] = body.split("\n")[0][:120] if body else ""
-    return out
 
 
 def _memory_layer(memory, subject: str) -> str:

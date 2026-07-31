@@ -354,20 +354,6 @@ class MLXLLM(LLMEngine):
         self._fed = 0
         self._fed_tokens = []
 
-    def prewarm(self, messages: List[Dict[str, str]], tools: list | None = None):
-        """Evaluate the session prefix into the cache at boot, so the first
-        real turn pays only its own delta (~1-2s) instead of the full prefix
-        (~10s on 7B/M4). Generates one throwaway token; trim removes it."""
-        if not self.cache_enabled:
-            return
-        saved = self.max_tokens
-        self.max_tokens = 1
-        try:
-            for _ in self.stream(messages, tools=tools):
-                pass
-        finally:
-            self.max_tokens = saved
-
     def stream(self, messages: List[Dict[str, str]],
                tools: list | None = None,
                temperature: float | None = None) -> Iterator[str]:

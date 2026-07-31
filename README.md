@@ -20,7 +20,7 @@ git clone <this-repo> && cd ai-companion
 ```
 
 Full-duplex is the default — just talk, and interrupt her whenever you like.
-Modes: `--ui` (the floating ring, see [mac/README.md](mac/README.md)) ·
+Modes: `--ui` (the floating ring, drawn in-process) ·
 `--text` (keyboard) · `--turn-based` (mic muted while she speaks, if barge-in
 is twitchy on speakers). All behavior is config-driven:
 [config.yaml](config.yaml).
@@ -62,7 +62,9 @@ is twitchy on speakers). All behavior is config-driven:
   Anything that must be exact (prices, weather, headlines) is fetched by code
   before the model speaks, so it phrases facts rather than recalling them.
 - **STT mishears names**; spelling it out ("M-A-N-A-N") corrects her durably.
-- Needs Xcode to run the ring UI today (DMG packaging is next).
+- Runs as a login service (`run.py --install-service`); the ring is drawn
+  by the core itself. macOS needs a one-time Microphone grant for
+  `~/Applications/MYRA.app` or she hears nothing — see COMMANDS.md.
 
 ## The codebase in one look
 
@@ -83,7 +85,11 @@ core/                  portable engine (knows nothing about macOS)
   mcp_client.py          Model Context Protocol client (ecosystem tools)
   audio.py               mic, VAD, endpointing, echo cancellation
   bridge.py              WebSocket event bridge to the UI
-mac/                   thin SwiftUI shell (the ring, transcript, pointer)
+  overlay.py             the ring, drawn in-process via PyObjC/AppKit
+  wake.py                wake word + speaker verification (asleep by default)
+  service.py             login service + the .app bundle macOS needs
+  music.py               play/pause/skip across Spotify, Apple Music, web
+  commands.py            deterministic zero-token intents
 tests/                 conversation regression battery (run on every change)
 experiments/           isolated model evaluations (Moshi, CSM) + findings
 ```
@@ -96,5 +102,5 @@ soul, many specialist faculties.
 ## Roadmap
 
 Full plan: [AI-OS-Project-Blueprint.md](AI-OS-Project-Blueprint.md).
-Next: DMG packaging → beta cohort → expressive local voice (own fine-tune)
+Next: proactivity → beta cohort → expressive local voice (own fine-tune)
 → steerable full-duplex Talker → "Show Me" screen teaching (A7, started).

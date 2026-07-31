@@ -12,6 +12,16 @@ link to the code or to [BUGS.md](BUGS.md) where the reasoning lives.
 
 ## 2026-07-31
 
+**"no option with '+' sign in settings"**
+→ Correct — the Microphone pane isn't user-editable; it lists only apps that
+have requested access. Ours never could: the bundle was unsigned, so TCC
+attributed the request to the Python framework. Now ad-hoc signed.
+
+**"keep removing the useless lines code from codebase"**
+→ 850 lines removed: the entire Swift app (superseded by the in-process
+ring), its service plumbing, unused functions and imports.
+
+
 **"I'm seeing the bright ring show up, but no audio from her. No response."**
 → Root cause found by running the same code foreground vs launchd: the
 service gets NO microphone at all. macOS won't grant one to a bare `python`
