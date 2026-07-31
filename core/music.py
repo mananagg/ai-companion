@@ -52,6 +52,22 @@ _ALIASES = {
 }
 
 
+# "play some music" is not a search term. When the MODEL calls play_music it
+# often passes the user's filler words as `query`, which sent us hunting for a
+# track called "some music" and then reporting a credentials problem — when
+# what was wanted was simply: press play.
+_GENERIC_QUERY = re.compile(
+    r"^(?:some|any|a few|random|the)?\s*"
+    r"(?:music|songs?|tunes|something|anything|stuff|tracks?|playlist)?\s*$",
+    re.IGNORECASE)
+
+
+def _real_query(q: str) -> str:
+    """The search term, or "" if they just meant 'press play'."""
+    q = (q or "").strip()
+    return "" if _GENERIC_QUERY.match(q) else q
+
+
 def canonical_app(name: str) -> Optional[str]:
     n = (name or "").strip().lower()
     return _ALIASES.get(n) or (name.strip() if name else None)
@@ -274,6 +290,7 @@ class MusicRouter:
 
     # ---- public ----
     def play(self, query: str = "", app: str = "") -> str:
+        query = _real_query(query)
         want = canonical_app(app) if app else None
         have = installed_apps()
         if want and want not in have:

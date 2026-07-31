@@ -12,6 +12,21 @@ link to the code or to [BUGS.md](BUGS.md) where the reasoning lives.
 
 ## 2026-07-30
 
+**"The ring is not waking up with wakeword. Fix this. Tell me what's the core
+issue?"**
+→ `pump()` ran once per turn while `_one_turn()` blocked for the whole cycle,
+so the ring only repainted between turns. Now pumped per audio frame.
+
+**"why are we introducing so many bugs every now & then?"**
+→ Answered honestly: most are integration seams, not logic errors, and the
+pattern is that each new layer is verified in isolation but not against a
+live run. See the note at the top of this log.
+
+**"she is not telling the current time"** / **"didn't play anything on
+spotify"** / **HF warning still there**
+→ All three fixed; see BUGS.md.
+
+
 **"kept repeating time, even after first iteration. Why does this keep
 happening? This bug has been there for a while now."**
 → Root cause found: a nudged small model copies the last `tool_call` in the

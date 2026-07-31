@@ -258,6 +258,14 @@ commands:
       tool: play_music
       args: {action: "next"}
       say: "{result}"
+    - name: what_time
+      patterns:
+        - "^(?:what(?:'?s| is)?\\s+(?:the\\s+)?time|what time is it|time (?:is it|right now|now))\\s*$"
+        - "^(?:tell me|give me)\\s+(?:the\\s+)?(?:current\\s+)?time\\s*$"
+        - "^(?:what(?:'?s| is)?\\s+(?:the\\s+)?date|what day is (?:it|today))\\s*$"
+      tool: get_time
+      args: {}
+      say: "{result}"
     - name: volume_absolute
       patterns:
         - "(?:set|make|put)\\s+(?:the\\s+)?volume\\s+(?:to|at)\\s+(?P<level>\\d{1,3})"

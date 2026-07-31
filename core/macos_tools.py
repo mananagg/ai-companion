@@ -259,6 +259,38 @@ def make_music_tool(cfg=None) -> Tool:
     )
 
 
+def make_time_tool() -> Tool:
+    """The clock, from the machine.
+
+    A small model asked for the time emitted the literal string
+    "[current_time]" — it treats the grounded fact as a template to fill
+    rather than a value to read. The clock is the most checkable fact there
+    is, so code should answer it: no model, no tokens, no placeholder.
+    """
+    def get_time(place: str = "") -> str:
+        import time as _t
+        now = _t.localtime()
+        stamp = _t.strftime("%-I:%M %p", now)
+        day = _t.strftime("%A, %B %-d", now)
+        if place:
+            # We only know THIS machine's clock. Say so rather than inventing
+            # a timezone conversion.
+            return (f"It's {stamp} here ({day}). I can only read this Mac's "
+                    f"clock, so I can't tell you the time in {place} without "
+                    "looking it up.")
+        return f"It's {stamp} on {day}."
+
+    return Tool(
+        spec=ToolSpec("get_time", base_risk=Risk.ALLOW),
+        description=("The current local time and date, read from the system "
+                     "clock. Use for 'what time is it', 'what's the date'."),
+        parameters={"type": "object", "properties": {
+            "place": {"type": "string",
+                      "description": "optional place; only local is known"}}},
+        fn=get_time,
+    )
+
+
 def make_volume_tool() -> Tool:
     """System volume via AppleScript. Deliberately NOT UI automation: the
     keystroke path needs an Accessibility grant and can't set an exact level,
@@ -591,6 +623,7 @@ def register_macos_tools(reg, cfg, resolve, policy, sink=None):
         "calendar_create": lambda: make_calendar_create_tool(),
         "open_app": lambda: make_open_app_tool(),
         "open_path": lambda: make_open_path_tool(resolve),
+        "get_time": lambda: make_time_tool(),
         "set_volume": lambda: make_volume_tool(),
         "play_music": lambda: make_music_tool(cfg),
         "run_shell": lambda: make_shell_tool(policy),

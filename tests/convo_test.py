@@ -301,6 +301,20 @@ def main():
     check("let's is stripped like other filler",
           _strip("Let's play some songs.") == "play some songs")
 
+    print("\n== 7m. the clock is answered by code, never by the model ==")
+    # Live regression: she emitted the literal string "[current_time]" — a
+    # small model treats a grounded fact as a template to fill.
+    from core.macos_tools import make_time_tool
+    _t = make_time_tool().fn()
+    check("real time, no placeholder",
+          "[" not in _t and re.search(r"\d{1,2}:\d{2}", _t) is not None, _t)
+
+    print("\n== 7n. 'play some music' means press play, not search ==")
+    from core.music import _real_query
+    check("filler query becomes empty", _real_query("some music") == "")
+    check("a real title survives",
+          _real_query("Bohemian Rhapsody") == "Bohemian Rhapsody")
+
     print("\n== 8. memory across 'sessions': facts survive a rebuild ==")
     turn("By the way, my favorite tea is oolong.")
     d2 = build(tmp)

@@ -25,6 +25,37 @@ _warnings.filterwarnings(
     "ignore", message=r".*unauthenticated requests.*")
 import logging as _logging
 _logging.getLogger("huggingface_hub").setLevel(_logging.ERROR)
+# The HF hub prints (not warns) "You are sending unauthenticated requests…"
+# and per-file progress bars straight to stderr, so no warnings filter or
+# logger level can silence them. Kill the progress bars via the documented
+# env vars, and drop that one notice with a narrow stderr line filter — we
+# only fetch PUBLIC weights, so a token buys nothing but the message is
+# permanent noise in a voice console.
+_os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+_os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+
+
+class _QuietStderr:
+    """Passes everything through except a couple of known-useless lines.
+    Deliberately narrow: anything unrecognised still reaches you."""
+
+    _DROP = ("unauthenticated requests to the HF Hub",
+             "Fetching ", "Download complete", "Loading weights")
+
+    def __init__(self, inner):
+        self._inner = inner
+
+    def write(self, s):
+        if any(k in s for k in self._DROP) and "Traceback" not in s:
+            return len(s)
+        return self._inner.write(s)
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
+import sys as _sys
+_sys.stderr = _QuietStderr(_sys.stderr)
 
 import argparse
 import os

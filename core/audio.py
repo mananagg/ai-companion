@@ -344,7 +344,7 @@ class Microphone:
 
     # ---- capture one full utterance (blocking) ----
     def listen_utterance(self, on_frame=None, on_reset=None,
-                         endpoint_check=None, abort_check=None,
+                         endpoint_check=None, abort_check=None, on_tick=None,
                          max_wait_s: float = None) -> np.ndarray:
         """Wait for speech to start, collect until a trailing silence, return
         the float32 audio of the utterance.
@@ -384,6 +384,15 @@ class Microphone:
         while True:
             # Abort while waiting for speech (e.g. UI typed a turn). Only
             # honoured before speech starts, so we never cut a live utterance.
+            # Let the caller service its UI on every frame. _one_turn blocks
+            # here for the whole listen cycle, so without this the ring only
+            # repaints BETWEEN turns — which is precisely when nothing is
+            # happening, and why waking looked like it did nothing.
+            if on_tick is not None:
+                try:
+                    on_tick()
+                except Exception:
+                    pass
             if not in_speech and abort_check is not None:
                 try:
                     if abort_check():

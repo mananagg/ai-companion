@@ -1102,6 +1102,14 @@ class StreamingPipelineEngine(_DeterministicCommands, DialogueEngine):
         self.sink.emit({"type": "state", "value": self._rest_state()})
         self.state.end_turn(spoken)
 
+    def _pump_ui(self):
+        """Service the ring's window events. Called per audio frame (~30ms)
+        so state changes render while she's listening, not only between
+        turns."""
+        pump = getattr(self.sink, "pump", None)
+        if pump is not None:
+            pump()
+
     def _wake_stt(self):
         """A small, fast STT used ONLY while she's asleep.
 
@@ -1185,6 +1193,7 @@ class StreamingPipelineEngine(_DeterministicCommands, DialogueEngine):
                 on_reset=lambda: (self.stt.end_stream(), self.stt.start_stream()),
                 endpoint_check=lambda: not _looks_incomplete(self.stt.partial_text()),
                 abort_check=self._poll_typed_input,
+                on_tick=self._pump_ui,
                 max_wait_s=max_wait,
             )
             text = self.stt.end_stream()
@@ -1194,6 +1203,7 @@ class StreamingPipelineEngine(_DeterministicCommands, DialogueEngine):
         # Non-streaming fallback: collect then transcribe (no partial mid-stream,
         # so no semantic endpointing — just the fixed silence window).
         audio = self.mic.listen_utterance(abort_check=self._poll_typed_input,
+                                          on_tick=self._pump_ui,
                                           max_wait_s=max_wait)
         if self._pending_say is not None or not len(audio):
             return ""

@@ -10,6 +10,48 @@ Format: **symptom** → root cause → fix → why this fix.
 
 ## 2026-07-30
 
+### The ring never lit up on waking — CORE ISSUE
+**Symptom:** "Hey Myra" woke her, but the ring stayed dim.
+**Cause:** `pump()` (which services AppKit's event queue) was called once per
+turn, at the top of the loop — but `_one_turn()` BLOCKS for the whole
+listen-think-speak cycle. So the window only repainted *between* turns, which
+is exactly when nothing is happening. The state was correct the entire time;
+it was never drawn.
+**Fix:** the mic's capture loop now calls an `on_tick` callback every frame
+(~30ms), and a state change repaints immediately.
+**Why it looked like a wake bug:** the ring is the only feedback before she
+speaks, so "the ring didn't light" and "she didn't wake" are indistinguishable
+from outside. A UI that renders only when idle is worse than no UI.
+
+### She said the literal "[current_time]"
+**Symptom:** "The current time is [current_time]."
+**Cause:** the time IS grounded in the context block, but a small model reads
+a grounded fact as a *template to fill* rather than a value to read.
+**Fix:** `get_time` tool + a deterministic intent. The clock is now answered
+by code — no model, no tokens, no placeholder.
+**Why not prompt harder:** the clock is the most checkable fact there is. If
+code can answer it, no model should be asked to.
+
+### "Play some music" searched for a song called "some music"
+**Symptom:** Spotify opened, nothing played, and she blamed missing
+credentials — when she should just have pressed play.
+**Cause:** when the MODEL calls `play_music` it passes the user's filler
+words as `query`, so we hunted for a track literally named "some music" and
+hit the credentials path.
+**Fix:** `_real_query()` — filler-only queries mean "press play". Verified
+live: "play some music" started Firework by Katy Perry.
+
+### HF Hub noise, third attempt
+**Symptom:** the unauthenticated-requests notice survived two fixes.
+**Cause:** it is a `print` to stderr, not a warning and not a log record —
+neither `warnings.filterwarnings` nor a logger level can touch it.
+**Fix:** a narrow stderr line filter, plus the documented env vars for
+progress bars.
+**Why narrow:** it drops four known-useless substrings and passes everything
+else, and never suppresses a line containing a traceback. A blanket stderr
+mute would have hidden the next real crash.
+
+
 ### She re-ran an old tool call on an unrelated turn ("keeps repeating")
 **Symptom:** asked the time, then asked for music — she re-ran the SAME
 `web_search` for "current time right now" on the music turn. This has been

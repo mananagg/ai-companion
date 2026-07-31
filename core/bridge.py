@@ -171,6 +171,7 @@ class RingSink(EventSink):
         try:
             if event.get("type") == "state":
                 self._ring.set_state(event.get("value", "idle"))
+                self._ring.pump()      # render the change now, not next frame
         except Exception:
             pass                      # the ring must never break the voice loop
         self._inner.emit(event)
