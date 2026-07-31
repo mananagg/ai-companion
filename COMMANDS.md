@@ -45,6 +45,28 @@ pkill -9 -f "Companion.app/Contents/MacOS/Companion"
 
 `pkill -f run.py` will not touch it — it's a different process.
 
+## Microphone permission (required for the wake word)
+
+macOS will not give a background service a microphone unless it can attribute
+the permission to an app. The service therefore runs from
+`~/Applications/MYRA.app`. Grant it once:
+
+```
+System Settings > Privacy & Security > Microphone > + > ~/Applications/MYRA.app
+```
+
+Then restart her:
+
+```bash
+launchctl kickstart -k gui/$(id -u)/com.myra.companion
+```
+
+Check it took:
+
+```bash
+.venv/bin/python run.py --service-status     # "microphone: receiving audio"
+```
+
 ## Setup and inspection
 
 ```bash

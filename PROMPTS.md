@@ -12,6 +12,13 @@ link to the code or to [BUGS.md](BUGS.md) where the reasoning lives.
 
 ## 2026-07-31
 
+**"I'm seeing the bright ring show up, but no audio from her. No response."**
+→ Root cause found by running the same code foreground vs launchd: the
+service gets NO microphone at all. macOS won't grant one to a bare `python`
+under launchd — silently. Now runs from a real .app bundle; the one-time
+permission grant is yours to make.
+
+
 **"there's the bug ... Myra is not waking up through wakeword"** — with a log
 showing repeated empty transcripts and faster_whisper matmul warnings.
 → Wake detector was using the main engine's precision-tuned settings (VAD on,

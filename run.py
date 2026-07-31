@@ -44,9 +44,16 @@ class _QuietStderr:
 
     def __init__(self, inner):
         self._inner = inner
+        self._tripped = False
 
     def write(self, s):
-        if any(k in s for k in self._DROP) and "Traceback" not in s:
+        # Once anything error-shaped appears, stop filtering entirely for the
+        # rest of the run. Tracebacks arrive as many small writes, so a
+        # per-chunk check can drop a line in the middle of one.
+        if self._tripped or "Traceback" in s or "Error" in s:
+            self._tripped = True
+            return self._inner.write(s)
+        if any(k in s for k in self._DROP):
             return len(s)
         return self._inner.write(s)
 
@@ -159,5 +166,30 @@ def main():
     dialogue.run()
 
 
+def _log_exit(fn):
+    """Never let her die silently.
+
+    Under launchd she was restarting in a loop with NOTHING in either log —
+    no traceback, no crash report. A silent exit is the worst failure mode
+    there is: it looks identical to "she isn't listening", and you cannot
+    debug what you cannot see. Anything that ends this process now says so.
+    """
+    import traceback
+    try:
+        rc = fn()
+        print(f"[ exit: run() returned {rc!r} ]", flush=True)
+        return rc
+    except KeyboardInterrupt:
+        print("[ exit: interrupted ]", flush=True)
+        return 0
+    except SystemExit as e:
+        print(f"[ exit: SystemExit({e.code!r}) ]", flush=True)
+        raise
+    except BaseException as e:
+        print(f"[ exit: {type(e).__name__}: {e} ]", flush=True)
+        traceback.print_exc()
+        raise
+
+
 if __name__ == "__main__":
-    main()
+    _log_exit(main)

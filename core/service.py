@@ -106,6 +106,55 @@ def install_ui() -> bool:
     return True
 
 
+APP_NAME = "MYRA.app"
+
+
+def build_app_bundle() -> str:
+    """Wrap the core in a minimal .app so macOS will grant it a microphone.
+
+    This is the fix for the failure that made the whole feature useless: a
+    bare launchd agent running `python` is not an application, so TCC has
+    nothing to attribute a permission to. It doesn't prompt and it doesn't
+    error — the mic simply returns silence forever, which looks exactly like
+    "she isn't listening". Verified: the foreground process transcribed
+    speech while the service heard nothing at all.
+
+    A bundle with its own identifier and usage description gives TCC
+    something to ask about, and the answer sticks.
+    """
+    repo, _, _ = _paths()
+    app = os.path.expanduser(f"~/Applications/{APP_NAME}")
+    macos = os.path.join(app, "Contents", "MacOS")
+    os.makedirs(macos, exist_ok=True)
+
+    launcher = os.path.join(macos, "myra")
+    with open(launcher, "w") as f:
+        f.write("#!/bin/sh\n"
+                f'exec "{_python(repo)}" "{os.path.join(repo, "run.py")}" '
+                '--ui "$@"\n')
+    os.chmod(launcher, 0o755)
+
+    info = {
+        "CFBundleName": "MYRA",
+        "CFBundleDisplayName": "MYRA",
+        "CFBundleIdentifier": "com.myra.companion",
+        "CFBundleExecutable": "myra",
+        "CFBundlePackageType": "APPL",
+        "CFBundleVersion": "1.0",
+        "CFBundleShortVersionString": "1.0",
+        # No Dock icon — she's a background companion, not a window.
+        "LSUIElement": True,
+        # These strings are what macOS shows in the permission prompt.
+        "NSMicrophoneUsageDescription":
+            "MYRA listens for her wake word so you can talk to her hands-free.",
+        "NSSpeechRecognitionUsageDescription":
+            "MYRA transcribes your speech on this Mac to understand you.",
+    }
+    with open(os.path.join(app, "Contents", "Info.plist"), "wb") as f:
+        plistlib.dump(info, f)
+    return app
+
+
 def _remove_legacy_ui_agent():
     """Unload the old Swift-app LaunchAgent if it's still installed.
 
@@ -137,13 +186,14 @@ def install() -> int:
     except Exception as e:
         print(f"[ couldn't read config ({e}) — continuing ]")
 
+    app_path = build_app_bundle()
     plist = {
         "Label": LABEL,
         # --ui exposes the local WebSocket bridge so the ring app can ATTACH
         # to this core. Without it the app would spawn a second MYRA and the
         # two would fight over the microphone.
-        "ProgramArguments": [_python(repo), os.path.join(repo, "run.py"),
-                             "--ui"],
+        "ProgramArguments": [os.path.join(app_path, "Contents", "MacOS",
+                                          "myra")],
         "WorkingDirectory": repo,
         "RunAtLoad": True,
         # Restart if she dies, but not in a tight loop if she's crash-looping.
@@ -175,6 +225,7 @@ def install() -> int:
     print(f"""
 Installed. She now starts at login and stays resident, asleep.
 
+  app   : {app_path}
   plist : {plist_path}
   logs  : {logs}/myra.log
 
@@ -202,6 +253,31 @@ def uninstall() -> int:
     return 0
 
 
+def _mic_report(logs: str) -> str:
+    """Is the running service actually receiving audio?
+
+    A denied microphone under launchd produces no error and no prompt — just
+    permanent silence, which is indistinguishable from "nobody is talking".
+    The log tells us: if she has captured ANY utterance she is hearing fine.
+    """
+    log = os.path.join(logs, "myra.log")
+    if not os.path.exists(log):
+        return "unknown (no log yet)"
+    try:
+        with open(log, errors="ignore") as f:
+            body = f.read()
+    except Exception:
+        return "unknown (couldn't read the log)"
+    if "[ heard" in body:
+        return "receiving audio"
+    if "[ turn: listening" in body:
+        return ("NO AUDIO CAPTURED YET. If you've spoken near it, macOS is "
+                "denying the mic:\n"
+                "                    System Settings > Privacy & Security > "
+                "Microphone > enable MYRA")
+    return "not started listening yet"
+
+
 def status() -> int:
     repo, plist_path, logs = _paths()
     installed = os.path.exists(plist_path)
@@ -220,6 +296,7 @@ def status() -> int:
     s.close()
     print("bridge (port 8765): " + ("open" if bridge_up else
           "CLOSED — the ring has nothing to attach to"))
+    print("microphone        : " + _mic_report(logs))
 
     try:
         from .config import Config

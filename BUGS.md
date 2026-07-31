@@ -10,6 +10,41 @@ Format: **symptom** → root cause → fix → why this fix.
 
 ## 2026-07-31
 
+### She woke but never spoke — the service had NO MICROPHONE
+**Symptom:** ring lit on "Hey Myra", then nothing. No audio, no reply, and
+the ring never dimmed.
+**Diagnosis (measured, not guessed):** ran the identical code two ways —
+  * foreground terminal → transcribed everything, correctly stayed asleep on
+    non-wake speech;
+  * launchd service → played speech through the speakers, log showed **not a
+    single `[ heard ]` line**.
+Same code, same config; the only difference is how the process was launched.
+**Cause:** macOS TCC will not grant a microphone to a bare `python` under
+launchd. It doesn't prompt and it doesn't error — the mic just returns
+silence forever, which is indistinguishable from "nobody is talking". This is
+the caveat written into `core/service.py` when the service was built; it
+turned out to be the whole story.
+**Fix (code):** the service now runs from a real `.app` bundle
+(`~/Applications/MYRA.app`) with its own identifier and
+`NSMicrophoneUsageDescription`, so TCC has something to attribute permission
+to. Plus `--service-status` now REPORTS whether audio has ever been captured,
+so this can never again look like a wake-word bug.
+**Fix (manual, unavoidable):** granting microphone access is a security
+setting and belongs to the user. It has to be enabled once in System
+Settings.
+**Lesson:** two runs of identical code differing only in launch context is
+the cheapest experiment available, and it should have been the FIRST thing
+tried — it took minutes and settled a question that had survived several
+rounds of tuning the wake logic.
+
+### Silent exit was undebuggable
+**Symptom:** she restarted repeatedly with nothing in either log.
+**Fix:** every exit path now logs its reason, and the stderr noise filter
+fails OPEN — the first error-shaped line disables filtering for the rest of
+the run, because tracebacks arrive as many small writes and a per-chunk check
+can drop a line mid-traceback.
+
+
 ### Wake never fired: the fast detector returned empty on every utterance
 **Symptom:** `[ heard 1.0s → (0 chars): '' ]` over and over; she never woke.
 **Cause — partly found, partly NOT reproduced.** The wake detector inherited
