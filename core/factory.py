@@ -266,6 +266,20 @@ class FallbackTTS:
         if eng is not None:
             eng.play_audio(audio, barge_in)
 
+    def speak(self, text, barge_in=None, **kw):
+        """Synth + play in one call, with the same failover as synth().
+
+        Every real engine has this; the wrapper didn't, so the silence
+        check-in crashed her with AttributeError. A wrapper that implements
+        only the methods you happened to think of is a landmine — the caller
+        has no way to know which parts of the interface survive wrapping.
+        """
+        import threading as _t
+        audio = self.synth(text, **kw)
+        if audio is None:
+            return
+        self.play_audio(audio, barge_in if barge_in is not None else _t.Event())
+
 
 def _takes_aec(cls) -> bool:
     import inspect

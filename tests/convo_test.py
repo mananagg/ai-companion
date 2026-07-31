@@ -361,6 +361,41 @@ def main():
             _broken.append(f"{_fn}: {sorted(_missing)}")
     check("no call to a function that doesn't exist", not _broken, str(_broken))
 
+    print("\n== 7p. wrappers implement the whole interface they wrap ==")
+    # Live regression: FallbackTTS wrapped the TTS engines but implemented
+    # only synth/play_audio. The silence check-in calls speak(), so she
+    # crashed with AttributeError after running fine for minutes. A wrapper
+    # that implements only the methods you happened to think of is a
+    # landmine — the caller can't know which parts survive wrapping.
+    import inspect as _inspect
+    from core.bridge import EventSink as _ES, RingSink as _RS
+    from core.factory import FallbackTTS as _FB, TTS_REGISTRY as _TR
+
+    def _public(cls):
+        return {k for k, _ in _inspect.getmembers(cls, _inspect.isfunction)
+                if not k.startswith("_")}
+
+    _engine_api = set()
+    for _c in _TR.values():
+        _engine_api |= _public(_c)
+    check("FallbackTTS covers the TTS interface",
+          not (_engine_api - _public(_FB)),
+          str(sorted(_engine_api - _public(_FB))))
+    check("RingSink covers the EventSink interface",
+          not (_public(_ES) - _public(_RS)),
+          str(sorted(_public(_ES) - _public(_RS))))
+
+    print("\n== 7q. impossible transcripts are discarded ==")
+    # Whisper answers noise by looping a phrase: 1330 characters from a
+    # 1.0-second clip appeared in a real session.
+    check("1330 chars from 1s is rejected",
+          bool(_D._looks_hallucinated("bread " * 260, 1.0)))
+    check("a repeated-word loop is rejected",
+          bool(_D._looks_hallucinated("yeah " * 40, 2.0)))
+    check("normal speech is kept",
+          not _D._looks_hallucinated(
+              "Hey Myra, can you play some music for me", 3.2))
+
     print("\n== 8. memory across 'sessions': facts survive a rebuild ==")
     turn("By the way, my favorite tea is oolong.")
     d2 = build(tmp)

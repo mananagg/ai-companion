@@ -130,6 +130,18 @@ Without these, "play <song>" can only open a search page — and she'll say so.
 Then put the id you liked in `tts.fish.voice_id`. An empty `voice_id` makes
 Fish pick a different voice per sentence.
 
+## Testing the deterministic actions
+
+Runs every zero-token command for real — volume, music, transport, apps —
+through the same path a spoken sentence takes, then restores what it changed:
+
+```bash
+.venv/bin/python run.py --selftest
+```
+
+It also asserts that seven near-miss sentences ("what should I play tonight")
+do NOT fire. Precision matters as much as coverage.
+
 ## Tests
 
 ```bash

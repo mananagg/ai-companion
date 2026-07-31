@@ -116,7 +116,13 @@ def now_playing(app: str) -> Optional[str]:
                        'track & " by " & artist of current track')
     else:
         return None
-    return out if ok and out else None
+    if not ok or not out:
+        return None
+    # Spotify returns "— by " between tracks, during ads, or when nothing is
+    # really loaded. Reporting that verbatim reads as broken; better to say
+    # she's playing without naming a track she can't actually see.
+    stripped = out.replace("—", "").replace(" by ", "").strip()
+    return out if stripped else None
 
 
 def active_player(preferred: List[str] = None) -> Optional[str]:

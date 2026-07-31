@@ -12,6 +12,17 @@ link to the code or to [BUGS.md](BUGS.md) where the reasoning lives.
 
 ## 2026-07-31
 
+**"AttributeError: 'FallbackTTS' object has no attribute 'speak'"** + logs of
+Whisper looping on background noise.
+→ Both fixed; wrapper-completeness and transcript-plausibility are now pinned
+as regressions.
+
+**"I want to test every other deterministic tool we've setup, every action"**
+→ `python run.py --selftest`. Runs every deterministic action through the
+SAME path a spoken sentence takes, plus seven sentences that must NOT fire,
+and restores volume/playback afterwards. First run: **21/21**.
+
+
 **"I killed the app through terminal, but it came back on"**
 → Working as designed (launchd KeepAlive), but with no way to override it.
 Added `--stop` / `--start` / `--restart`. Microphone confirmed working:

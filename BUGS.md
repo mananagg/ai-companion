@@ -10,6 +10,39 @@ Format: **symptom** → root cause → fix → why this fix.
 
 ## 2026-07-31
 
+### Crash: FallbackTTS had no speak()
+**Symptom:** `AttributeError: 'FallbackTTS' object has no attribute 'speak'`,
+killing her mid-session from the silence check-in.
+**Cause:** *self-inflicted.* My TTS failover wrapper implemented only the two
+methods I happened to be thinking about (`synth`, `play_audio`). Every real
+engine also has `speak`, and `_silence_turn` uses it — so she ran fine for
+minutes and then died on a code path that only fires after a quiet stretch.
+**Fix:** implemented `speak` with the same failover, and added a battery
+check that every wrapper covers the full interface of what it wraps
+(FallbackTTS vs the TTS engines, RingSink vs EventSink).
+**Lesson:** a wrapper is a promise to be substitutable. Implementing "the
+methods I need right now" turns that promise into a landmine that detonates
+on whichever path you didn't think of.
+
+### Whisper transcribed 1330 characters from 1.0 second of noise
+**Symptom:** log full of "Let's give bread bread bread bread…" while a video
+played nearby.
+**Cause:** Whisper's classic failure — given noise it loops a phrase
+indefinitely. 1330 characters in one second is physically impossible speech.
+**Fix:** discard transcripts that exceed a plausible speaking rate, or where
+one word is more than half the output. Both are cheap arithmetic, no model
+involved.
+**Why it mattered beyond noise:** every hallucinated transcript ran the wake
+check, wrote a log line, and had a chance to false-trigger. Garbage in the
+transcript is garbage in every downstream decision.
+
+### Cosmetic: "Playing — by on Spotify"
+**Cause:** Spotify returns an em-dash for name/artist between tracks, during
+ads, or when nothing is really loaded, and we read it back verbatim.
+**Fix:** treat a degenerate name as "no track known" and say she's playing
+without naming it.
+
+
 ### She came back after being killed, with no way to stop her
 **Symptom:** `pkill` took her down for a few seconds; she returned.
 **Cause:** not a bug — launchd's `KeepAlive` is *supposed* to restart her, and

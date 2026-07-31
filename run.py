@@ -8,6 +8,7 @@
   python run.py --install-service   # run at login, asleep, so "Hey Myra" works
   python run.py --service-status    # is she running? why isn't she waking?
   python run.py --stop / --start / --restart   # pkill can't stop a service
+  python run.py --selftest # run EVERY deterministic action for real
   python run.py --uninstall-service
   python run.py --text   # text harness: same brain, keyboard I/O — for
                          # debugging conversation/tool/memory behavior
@@ -127,6 +128,9 @@ def main():
     if "--restart" in sys.argv:
         from core.service import restart
         return restart()
+    if "--selftest" in sys.argv:
+        from core.selftest import run as selftest
+        return selftest(Config.load("config.yaml"))
     if "--service-status" in sys.argv:
         from core.service import status
         return status()

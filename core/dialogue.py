@@ -685,6 +685,31 @@ def _stale_repeat(call, user_text: str) -> bool:
     return not (arg_words & said)
 
 
+# Roughly the fastest anyone speaks, with headroom. Whisper answers noise by
+# looping a phrase forever — your log had 1330 characters transcribed from a
+# 1.0-second clip, which is physically impossible and cost a wake check, a
+# log line, and a chance to false-trigger.
+_MAX_CHARS_PER_SECOND = 28
+
+
+def _looks_hallucinated(text: str, seconds: float) -> str:
+    """Empty string if the transcript is plausible, else why it isn't."""
+    t = (text or "").strip()
+    if not t or seconds <= 0:
+        return ""
+    if len(t) > _MAX_CHARS_PER_SECOND * seconds + 40:
+        return (f"{len(t)} chars from {seconds:.1f}s — nobody speaks that "
+                "fast")
+    # A phrase repeated over and over is the other signature: real speech
+    # almost never repeats one short word past a handful of times.
+    words = re.findall(r"[a-z']+", t.lower())
+    if len(words) >= 8:
+        top = max(set(words), key=words.count)
+        if words.count(top) / len(words) > 0.5:
+            return f"the word {top!r} is {words.count(top)}/{len(words)} of it"
+    return ""
+
+
 class _DeterministicCommands:
     """Shared zero-token path. Both the voice engines and the scriptable text
     engine mix this in, so an obvious command behaves identically whether it
@@ -1234,6 +1259,10 @@ class StreamingPipelineEngine(_DeterministicCommands, DialogueEngine):
                           f"heard {text[:40]!r} ]")
         else:
             text = self.stt.transcribe(audio, self.sr)
+        bogus = _looks_hallucinated(text, secs)
+        if bogus:
+            print(f"[ discarded hallucinated transcript: {bogus} ]")
+            text = ""
         print(f"[ heard {secs:.1f}s → ({len(text)} chars): {text[:60]!r} ]", flush=True)
         return text
 
