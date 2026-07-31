@@ -12,6 +12,12 @@ link to the code or to [BUGS.md](BUGS.md) where the reasoning lives.
 
 ## 2026-07-31
 
+**"I killed the app through terminal, but it came back on"**
+→ Working as designed (launchd KeepAlive), but with no way to override it.
+Added `--stop` / `--start` / `--restart`. Microphone confirmed working:
+`receiving audio`, and she woke on a spoken phrase.
+
+
 **"didn't reproduce 'Myra would like to access the microphone' … instead I
 got a notification — Support ending for intel-based apps"**
 → That notice was the clue: macOS was seeing *Python*, because our bundle's

@@ -153,6 +153,54 @@ def _bundle_env(repo: str) -> dict:
     }
 
 
+def _domain() -> str:
+    return f"gui/{os.getuid()}"
+
+
+def stop() -> int:
+    """Stop her, and have her STAY stopped.
+
+    `pkill` cannot win this: launchd's KeepAlive exists precisely to restart
+    her, so killing the process just proves the supervisor works. The only
+    thing that actually stops a supervised service is telling the supervisor.
+    """
+    _, plist_path, _ = _paths()
+    r = subprocess.run(["launchctl", "bootout", f"{_domain()}/{LABEL}"],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        # Older macOS, or she wasn't loaded — unload is the fallback spelling.
+        subprocess.run(["launchctl", "unload", "-w", plist_path],
+                       capture_output=True)
+    subprocess.run(["pkill", "-f", f"{APP_NAME}/Contents/MacOS"],
+                   capture_output=True)
+    print("Stopped. She won't come back until you run --start "
+          "(or log in again, unless you also disable the agent).")
+    return 0
+
+
+def start() -> int:
+    """Start her again after --stop."""
+    _, plist_path, _ = _paths()
+    if not os.path.exists(plist_path):
+        print("Not installed yet — run:  python run.py --install-service")
+        return 1
+    r = subprocess.run(["launchctl", "bootstrap", _domain(), plist_path],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        subprocess.run(["launchctl", "load", "-w", plist_path],
+                       capture_output=True)
+    print("Started. Say \"Hey Myra\".")
+    return 0
+
+
+def restart() -> int:
+    """Pick up code changes without reinstalling."""
+    subprocess.run(["launchctl", "kickstart", "-k",
+                    f"{_domain()}/{LABEL}"], capture_output=True)
+    print("Restarted with the current code.")
+    return 0
+
+
 def _remove_legacy_ui_agent():
     """Unload the old Swift-app LaunchAgent if it's still installed.
 

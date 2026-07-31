@@ -24,8 +24,14 @@ enable the wake word first, then:
 ```bash
 .venv/bin/python run.py --install-service    # starts at login, stays resident
 .venv/bin/python run.py --service-status     # running? enrolled? mic denied?
-.venv/bin/python run.py --uninstall-service
+.venv/bin/python run.py --stop               # stop her, and STAY stopped
+.venv/bin/python run.py --start
+.venv/bin/python run.py --restart            # pick up code changes
+.venv/bin/python run.py --uninstall-service  # remove her from login entirely
 ```
+
+**`pkill` will not stop her.** launchd's KeepAlive exists to restart her, so
+killing the process only proves the supervisor works. Use `--stop`.
 
 Watch what she's doing without a terminal attached:
 

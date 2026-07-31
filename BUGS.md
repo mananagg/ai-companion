@@ -10,6 +10,32 @@ Format: **symptom** → root cause → fix → why this fix.
 
 ## 2026-07-31
 
+### She came back after being killed, with no way to stop her
+**Symptom:** `pkill` took her down for a few seconds; she returned.
+**Cause:** not a bug — launchd's `KeepAlive` is *supposed* to restart her, and
+that is what keeps her alive across crashes. But there was no user-facing way
+to say "stay down", so the supervisor and the user were fighting.
+**Fix:** `--stop` / `--start` / `--restart`, which talk to launchd rather than
+to the process. `--stop` boots her out of the domain and then reaps any
+stragglers; verified she stays down (0 processes, 0 agents loaded).
+**Lesson:** the moment something is supervised, killing the process is the
+wrong verb. Anything that adds a supervisor has to add the controls with it,
+or the user is left with a thing they can't turn off.
+
+### Speaker verification accepted a SYNTHESISED voice
+**Symptom:** while testing the mic with macOS `say`, the wake gate reported
+`voice matched (0.90)` — a text-to-speech voice, not the owner's.
+**Cause:** MFCC-statistic voiceprints are weak, and the enrollment-calibrated
+threshold had landed at its 0.90 cap, leaving no margin.
+**Status: OPEN.** Documented rather than papered over. It behaves as a
+*phrase* detector with a mild voice bias, not as speaker authentication —
+which matches what `core/wake.py` already claims ("stops the TV, not an
+impersonator"), but the margin is thinner than that wording implies. Real
+speaker ID needs a proper embedding model; until then nothing security-
+relevant should depend on `verify_speaker`, and the confirm gate remains the
+thing that actually protects destructive actions.
+
+
 ### macOS prompted about "Python", not MYRA
 **Symptom:** launching MYRA.app produced no microphone prompt — instead a
 notice that *Python* contains an Intel component.
