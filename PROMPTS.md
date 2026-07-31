@@ -12,6 +12,12 @@ link to the code or to [BUGS.md](BUGS.md) where the reasoning lives.
 
 ## 2026-07-31
 
+**"NameError: name 'build_app_bundle' is not defined"**
+→ My own cleanup deleted it (it sat inside the line range I removed), and my
+restore silently reverted the code-signing with it. Fixed, and the battery
+now statically verifies that every name used in `core/` actually exists.
+
+
 **"no option with '+' sign in settings"**
 → Correct — the Microphone pane isn't user-editable; it lists only apps that
 have requested access. Ours never could: the bundle was unsigned, so TCC

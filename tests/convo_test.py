@@ -315,6 +315,52 @@ def main():
     check("a real title survives",
           _real_query("Bohemian Rhapsody") == "Bohemian Rhapsody")
 
+    print("\n== 7o. every function call in core/ resolves to something ==")
+    # Live regression: a cleanup pass deleted build_app_bundle() because it
+    # sat between two functions being removed. Nothing caught it — the module
+    # still imported fine, and the NameError only fired when the user ran
+    # --install-service. Import success is NOT proof the code works.
+    import ast as _ast
+    import builtins as _bi
+    _core = os.path.join(os.path.dirname(__file__), "..", "core")
+    _broken = []
+    for _fn in sorted(os.listdir(_core)):
+        if not _fn.endswith(".py"):
+            continue
+        _tree = _ast.parse(open(os.path.join(_core, _fn)).read())
+        _def = {n.name for n in _ast.walk(_tree)
+                if isinstance(n, (_ast.FunctionDef, _ast.AsyncFunctionDef,
+                                  _ast.ClassDef))}
+        # Every name ever BOUND: assignments, loop targets (including tuple
+        # unpacking), with/except aliases, walrus, parameters, imports.
+        _def |= {n.id for n in _ast.walk(_tree)
+                 if isinstance(n, _ast.Name)
+                 and isinstance(n.ctx, (_ast.Store, _ast.Del))}
+        for n in _ast.walk(_tree):
+            if isinstance(n, (_ast.FunctionDef, _ast.AsyncFunctionDef,
+                              _ast.Lambda)):
+                _a = n.args
+                _def |= {x.arg for x in (_a.args + _a.kwonlyargs
+                                         + _a.posonlyargs)}
+                for _v in (_a.vararg, _a.kwarg):        # *args / **kwargs
+                    if _v is not None:
+                        _def.add(_v.arg)
+            elif isinstance(n, _ast.ExceptHandler) and n.name:
+                _def.add(n.name)                        # except ... as e
+        _def |= {"__file__", "__name__", "__doc__", "__package__"}
+        for n in _ast.walk(_tree):
+            if isinstance(n, (_ast.Import, _ast.ImportFrom)):
+                for a in n.names:
+                    _def.add(a.asname or a.name.split(".")[0])
+        # Every name READ. Checking only calls missed a deleted module
+        # constant (APP_NAME) that blew up at runtime just the same.
+        _used = {n.id for n in _ast.walk(_tree)
+                 if isinstance(n, _ast.Name) and isinstance(n.ctx, _ast.Load)}
+        _missing = _used - _def - set(dir(_bi))
+        if _missing:
+            _broken.append(f"{_fn}: {sorted(_missing)}")
+    check("no call to a function that doesn't exist", not _broken, str(_broken))
+
     print("\n== 8. memory across 'sessions': facts survive a rebuild ==")
     turn("By the way, my favorite tea is oolong.")
     d2 = build(tmp)

@@ -25,6 +25,7 @@ from typing import Tuple
 
 LABEL = "com.myra.companion"
 UI_LABEL = "com.myra.ring"
+APP_NAME = "MYRA.app"
 
 
 def _paths() -> Tuple[str, str, str]:
@@ -42,6 +43,70 @@ def _python(repo: str) -> str:
 def _loaded() -> bool:
     r = subprocess.run(["launchctl", "list"], capture_output=True, text=True)
     return LABEL in (r.stdout or "")
+
+
+def _ui_plist_path() -> str:
+    return os.path.expanduser(f"~/Library/LaunchAgents/{UI_LABEL}.plist")
+
+
+def build_app_bundle() -> str:
+    """Wrap the core in a minimal .app so macOS will grant it a microphone.
+
+    This is the fix for the failure that made the whole feature useless: a
+    bare launchd agent running `python` is not an application, so TCC has
+    nothing to attribute a permission to. It doesn't prompt and it doesn't
+    error — the mic simply returns silence forever, which looks exactly like
+    "she isn't listening". Verified: the foreground process transcribed
+    speech while the service heard nothing at all.
+
+    A bundle with its own identifier and usage description gives TCC
+    something to ask about, and the answer sticks.
+    """
+    repo, _, _ = _paths()
+    app = os.path.expanduser(f"~/Applications/{APP_NAME}")
+    macos = os.path.join(app, "Contents", "MacOS")
+    os.makedirs(macos, exist_ok=True)
+
+    launcher = os.path.join(macos, "myra")
+    with open(launcher, "w") as f:
+        f.write("#!/bin/sh\n"
+                f'exec "{_python(repo)}" "{os.path.join(repo, "run.py")}" '
+                '--ui "$@"\n')
+    os.chmod(launcher, 0o755)
+
+    info = {
+        "CFBundleName": "MYRA",
+        "CFBundleDisplayName": "MYRA",
+        "CFBundleIdentifier": "com.myra.companion",
+        "CFBundleExecutable": "myra",
+        "CFBundlePackageType": "APPL",
+        "CFBundleVersion": "1.0",
+        "CFBundleShortVersionString": "1.0",
+        # No Dock icon — she's a background companion, not a window.
+        "LSUIElement": True,
+        # These strings are what macOS shows in the permission prompt.
+        "NSMicrophoneUsageDescription":
+            "MYRA listens for her wake word so you can talk to her hands-free.",
+        "NSSpeechRecognitionUsageDescription":
+            "MYRA transcribes your speech on this Mac to understand you.",
+    }
+    with open(os.path.join(app, "Contents", "Info.plist"), "wb") as f:
+        plistlib.dump(info, f)
+
+    # Ad-hoc sign. TCC pins a permission to a CODE IDENTITY; an unsigned
+    # bundle has none, so the microphone request gets attributed to the
+    # Python binary the launcher execs and MYRA never appears in the
+    # Microphone list — which has no "+" to add it by hand.
+    signed = subprocess.run(
+        ["codesign", "--force", "--deep", "--sign", "-", app],
+        capture_output=True, text=True)
+    if signed.returncode != 0:
+        # Never swallow this: a silent failure here is indistinguishable from
+        # "she can't hear", which cost us several rounds already.
+        print(f"[ service: codesign FAILED — {signed.stderr.strip()[:160]} ]")
+        print("[ service: without a signature macOS will not grant the mic. "
+              f"Run:  codesign --force --deep --sign - {app} ]")
+    return app
 
 
 def _remove_legacy_ui_agent():

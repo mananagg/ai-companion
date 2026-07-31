@@ -10,6 +10,40 @@ Format: **symptom** → root cause → fix → why this fix.
 
 ## 2026-07-31
 
+### Cleanup deleted a function that was still called
+**Symptom:** `NameError: name 'build_app_bundle' is not defined` on
+`--install-service`.
+**Cause:** *self-inflicted, twice over.* Removing the dead Swift-app plumbing,
+I sliced the file from `find_ui_app` to `_remove_legacy_ui_agent` — and
+`build_app_bundle` sat between them. Then, restoring it from `HEAD~1`, I
+pulled a version that predated the code-signing change, silently reverting it.
+And `APP_NAME` was deleted in the same slice.
+**Why nothing caught it:** the module still IMPORTED cleanly. Import success
+proves only that the file parses, not that its names resolve. The battery
+never called `install()`.
+**Fix:** a static guard in the battery — every NAME read anywhere in `core/`
+must be bound somewhere (definitions, assignments, loop targets including
+tuple unpacking, `except … as`, `*args`/`**kwargs`, parameters, imports,
+dunders). Verified three ways: silent on the real tree, and it catches both a
+deleted function and a deleted constant.
+**Lessons, both painful:**
+1. Deleting by line range is unsafe when something unrelated lives inside the
+   range. Delete by NAME.
+2. Restoring from `HEAD~1` restores the state *before that commit* — which
+   may include reverting a change made in the same commit. Check what you're
+   pulling back.
+
+### codesign failed silently and I never noticed
+**Symptom:** the bundle was still unsigned after `--install-service`.
+**Cause:** `subprocess.run(..., capture_output=True)` with no return-code
+check. It failed quietly and the whole point of the bundle — a code identity
+for TCC to pin — was lost.
+**Fix:** report the failure with the exact command to run by hand.
+**Pattern worth noticing:** this is the same mistake as the empty credit
+balance and the missing microphone — an operation that fails without saying
+so, producing a symptom miles from the cause.
+
+
 ### No "+" button in the Microphone settings pane
 **Symptom:** the documented fix — add MYRA.app under Privacy & Security >
 Microphone — was impossible: that pane has no "+".
