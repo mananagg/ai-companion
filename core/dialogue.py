@@ -152,6 +152,16 @@ _ACTION_CLAIM = re.compile(
 _HONEST_FAIL = ("I tried to do that but it didn't go through on my end — "
                 "mind asking me once more?")
 
+# The date and time are already stated as FACT in the context block every
+# turn, so a clock question is answered from grounding — searching the web for
+# it produced a list of clock websites instead of the time. Excluded from the
+# current-events nudge for that reason.
+_CLOCK_QUERY = re.compile(
+    r"\b(?:what(?:'s| is)?\s+(?:the\s+)?time|current time|time (?:is it|"
+    r"right now|now)|what day is|today'?s date|what'?s the date)\b",
+    re.IGNORECASE)
+
+
 _SEARCH_NUDGE = (
     "That question is about current events and you answered without "
     "searching. Your next reply must be ONLY a web_search tool call. Do not "
@@ -638,6 +648,43 @@ def _echo_overlap(heard: str, spoken: str) -> float:
     return len(h & _norm_words(spoken)) / len(h)
 
 
+def _call_key(call) -> str:
+    import json as _json
+    try:
+        args = _json.dumps(call.get("arguments") or {}, sort_keys=True)
+    except Exception:
+        args = str(call.get("arguments"))
+    return str(call.get("name")) + "::" + args
+
+
+def _stale_repeat(call, user_text: str) -> bool:
+    """Is this tool call left over from an EARLIER turn rather than this one?
+
+    Told "you asked for an action but called nothing", a small model will
+    often COPY the most recent tool_call it can see in the transcript instead
+    of composing a new one. That is how a request to play music re-ran a
+    web_search for "current time right now" — and it is the "she keeps
+    repeating herself" bug we have been chasing for days.
+
+    The test: do any of the call's own argument words appear in what the user
+    just said? If none do, the call has nothing to do with this turn. Cheap,
+    and it cannot misfire on a genuine repeat (asking the time twice really
+    does share the words).
+    """
+    vals = [v for v in (call.get("arguments") or {}).values()
+            if isinstance(v, str)]
+    if not vals:
+        return False              # no-arg calls carry no evidence either way
+    stop = {"the", "and", "for", "with", "what", "right", "now", "current",
+            "please", "you", "your", "this", "that", "some", "any"}
+    arg_words = {w for w in re.findall(r"[a-z]{3,}", " ".join(vals).lower())
+                 if w not in stop}
+    if not arg_words:
+        return False
+    said = set(re.findall(r"[a-z]{3,}", (user_text or "").lower()))
+    return not (arg_words & said)
+
+
 class _DeterministicCommands:
     """Shared zero-token path. Both the voice engines and the scriptable text
     engine mix this in, so an obvious command behaves identically whether it
@@ -1055,6 +1102,57 @@ class StreamingPipelineEngine(_DeterministicCommands, DialogueEngine):
         self.sink.emit({"type": "state", "value": self._rest_state()})
         self.state.end_turn(spoken)
 
+    def _wake_stt(self):
+        """A small, fast STT used ONLY while she's asleep.
+
+        Every utterance in the room gets transcribed while asleep, just to see
+        whether it was the wake phrase. Doing that with whisper-large costs
+        1.4-2.1s per utterance, which is the whole "she takes ages to wake up"
+        complaint — the delay is the detector, not the wake logic.
+
+        A tiny model runs the same check in ~0.05s. Accuracy barely matters
+        here: we only need enough to fuzzy-match two words, and the ACCURATE
+        model takes over the moment she's awake. Same principle as the rest of
+        the stack — cheap detector, expensive brain, and only when earned.
+        """
+        gate = getattr(self, "wake", None)
+        if gate is None or not gate.enabled or gate.awake:
+            return None
+        if getattr(self, "_fast_stt", "unset") == "unset":
+            self._fast_stt = None
+            name = self._cfg_wake_fast_stt()
+            if name:
+                try:
+                    from .factory import STT_REGISTRY, _pick
+                    self._fast_stt = _pick(STT_REGISTRY, name, "STT")(
+                        self._wake_stt_cfg())
+                    print(f"[ wake: listening with {name} "
+                          "(fast); the accurate model takes over once awake ]")
+                except Exception as e:
+                    print(f"[ wake: fast STT unavailable ({e}) — "
+                          "using the main model ]")
+        return self._fast_stt
+
+    def _cfg_wake_fast_stt(self):
+        cfg = getattr(self, "_cfg", None)
+        return cfg.get("wake", "fast_stt", default=None) if cfg else None
+
+    def _wake_stt_cfg(self):
+        """A DEEP COPY of the config pointed at the small model.
+
+        Mutating the shared config here would permanently switch her main STT
+        to the tiny model — the fast one is for detecting two words, not for
+        understanding her conversation.
+        """
+        import copy
+        from .config import Config
+        cfg = Config(copy.deepcopy(self._cfg._d))
+        cfg.set("stt", "engine", value=self._cfg.get("wake", "fast_stt"))
+        cfg.set("stt", "faster_whisper", "model",
+                value=self._cfg.get("wake", "fast_stt_model",
+                                    default="tiny.en"))
+        return cfg
+
     def _listen_and_transcribe(self) -> str:
         """Capture one user utterance and transcribe it.
 
@@ -1100,7 +1198,8 @@ class StreamingPipelineEngine(_DeterministicCommands, DialogueEngine):
         if self._pending_say is not None or not len(audio):
             return ""
         secs = len(audio) / float(self.sr)
-        text = self.stt.transcribe(audio, self.sr)
+        fast = self._wake_stt()
+        text = (fast or self.stt).transcribe(audio, self.sr)
         print(f"[ heard {secs:.1f}s → ({len(text)} chars): {text[:60]!r} ]", flush=True)
         return text
 
@@ -1219,7 +1318,9 @@ class StreamingPipelineEngine(_DeterministicCommands, DialogueEngine):
                         nudge = _CONTINUE_NUDGE
                     elif _UNKEPT_PROMISE.search(spoken_txt):
                         nudge = _PROMISE_NUDGE
-                    elif not searched and _TEMPORAL_QUERY.search(user_text):
+                    elif (not searched
+                            and _TEMPORAL_QUERY.search(user_text)
+                            and not _CLOCK_QUERY.search(user_text)):
                         nudge = _SEARCH_NUDGE
                     elif (not any_calls
                           and _USER_ACTION_REQUEST.search(user_text)):
@@ -1233,10 +1334,19 @@ class StreamingPipelineEngine(_DeterministicCommands, DialogueEngine):
                 break
             any_calls = True
             for c in calls:
+                # Drop a call carried over from an earlier turn. The model
+                # copies the last tool_call it can see when nudged; executing
+                # it answers a question nobody asked and burns a round.
+                if (_call_key(c) in getattr(self, "_past_calls", set())
+                        and _stale_repeat(c, user_text)):
+                    print("[ dropped stale repeat: %s ]" % c["name"])
+                    continue
                 print(f"[ tool: {c['name']}({json.dumps(c['arguments'])[:120]}) ]")
                 self._round_tools.append(c["name"])
                 self.sink.emit({"type": "tool", "name": c["name"],
                                 "args": c["arguments"]})
+                self._past_calls = getattr(self, "_past_calls", set())
+                self._past_calls.add(_call_key(c))
                 result = self.agent.execute(c["name"], c["arguments"])
                 if c["name"] == "stock_price":
                     quotes = ((quotes + "\n") if quotes else "") + \
@@ -1634,7 +1744,9 @@ class TextPipelineEngine(_DeterministicCommands, DialogueEngine):
                         nudge = _CONTINUE_NUDGE
                     elif _UNKEPT_PROMISE.search(spoken_txt):
                         nudge = _PROMISE_NUDGE
-                    elif not searched and _TEMPORAL_QUERY.search(text):
+                    elif (not searched
+                            and _TEMPORAL_QUERY.search(text)
+                            and not _CLOCK_QUERY.search(text)):
                         nudge = _SEARCH_NUDGE
                     elif (not any_calls
                           and _USER_ACTION_REQUEST.search(text)):
@@ -1648,8 +1760,17 @@ class TextPipelineEngine(_DeterministicCommands, DialogueEngine):
                 break
             any_calls = True
             for c in calls:
+                # Drop a call carried over from an earlier turn. The model
+                # copies the last tool_call it can see when nudged; executing
+                # it answers a question nobody asked and burns a round.
+                if (_call_key(c) in getattr(self, "_past_calls", set())
+                        and _stale_repeat(c, text)):
+                    print("[ dropped stale repeat: %s ]" % c["name"])
+                    continue
                 print(f"[ tool: {c['name']}({json.dumps(c['arguments'])[:100]}) ]")
                 round_tools.append(c["name"])
+                self._past_calls = getattr(self, "_past_calls", set())
+                self._past_calls.add(_call_key(c))
                 result = self.agent.execute(c["name"], c["arguments"])
                 if c["name"] == "stock_price":
                     quotes = ((quotes + "\n") if quotes else "") + \

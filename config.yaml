@@ -313,6 +313,13 @@ wake:
   max_phrase_edits: 2          # STT slack: "hey mira", "hey myrrh"
   profile_path: ~/.ai-companion/voiceprint.json
   explain: true                # log wake/reject decisions while tuning
+  # While ASLEEP every utterance in the room is transcribed just to check for
+  # the phrase. Doing that with whisper-large costs 1.4-2.1s per utterance —
+  # that IS the "she takes ages to wake up" delay. A tiny model does the same
+  # check in ~0.05s, and the accurate model takes over the moment she wakes.
+  # Set to "" to use the main STT for waking too.
+  fast_stt: faster_whisper
+  fast_stt_model: tiny.en
 
 
 # ----------------------------- MUSIC -----------------------------

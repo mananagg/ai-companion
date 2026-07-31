@@ -34,7 +34,8 @@ _SLOT = re.compile(r"\{(\w+)\}")
 # simple readable pattern instead of growing its own filler handling.
 _LEAD = re.compile(
     r"^(?:\s*(?:so|and|ok|okay|alright|right|well|um+|uh+|hmm+|yeah|yes|"
-    r"hey|hi|hello|please|actually|just|now|myra|no|nope|nah)\b[\s,]*)+",
+    r"hey|hi|hello|please|actually|just|now|myra|no|nope|nah|"
+    r"let's|lets|let us|come on)\b[\s,]*)+",
     re.IGNORECASE)
 _TRAIL = re.compile(
     r"(?:[\s,]*\b(?:please|for me|for us|thanks|thank you|would you|"

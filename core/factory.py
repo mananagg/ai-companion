@@ -376,6 +376,8 @@ def _attach_wake(engine, cfg):
     """Arm the wake gate if configured. Off by default — an un-enrolled gate
     that rejects everything is worse than no gate."""
     from .wake import WakeGate
+    # The engine needs its config to build the fast wake STT lazily.
+    engine._cfg = cfg
     gate = WakeGate(cfg)
     if gate.enabled:
         engine.wake = gate

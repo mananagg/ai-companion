@@ -17,6 +17,15 @@ Stage A1 — the streaming voice loop (this repo). See blueprint §8.2.
 Voice is primary for EVERY feature; run the whole day by talking. Keyboard is an
 optional peripheral (JARVIS-style), never the assumed path.
 
+## LOGS — update these every iteration, unprompted
+- BUGS.md — every bug: symptom → root cause → fix → *why this fix and not
+  the alternative*. The reasoning is the point.
+- PROMPTS.md — what Manan asked for and what came of it.
+- COMMANDS.md — any new command, keyed by what you're trying to do.
+- UPCOMING.md — planned features, with an honest read on what each needs.
+- TOOLS.md — re-audit after adding a tool. An untested tool doesn't work.
+Do this as part of the change, not as a follow-up when asked.
+
 ## THE WEDGE
 Relationship + continuity + **full-duplex real-time conversation** on top of
 OpenClaw-style "hands." The reference target: a full-duplex speech system wired

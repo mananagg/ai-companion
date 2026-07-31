@@ -10,6 +10,56 @@ Format: **symptom** → root cause → fix → why this fix.
 
 ## 2026-07-30
 
+### She re-ran an old tool call on an unrelated turn ("keeps repeating")
+**Symptom:** asked the time, then asked for music — she re-ran the SAME
+`web_search` for "current time right now" on the music turn. This has been
+recurring for days in different disguises.
+**Cause:** when a guardrail nudge tells a small model "you asked for an
+action and called nothing", it COPIES the most recent `tool_call` visible in
+the transcript instead of composing a new one. Context bleed, not a bad tool.
+**Fix:** `_stale_repeat()` — before executing, check whether any of the
+call's own argument words appear in what the user just said. If none do, the
+call belongs to an earlier turn; drop it.
+**Why this test:** it cannot misfire on a genuine repeat — asking the time
+twice really does share the words — and it needs no model call to decide.
+Verified against the exact transcript: bleed caught, the turn it belonged to
+untouched, "tell me the time again" untouched.
+
+### Web-searching for the time
+**Symptom:** "what is the time right now" → she answered correctly, then the
+nudge made her search the web, returning a list of clock websites.
+**Cause:** the date AND time are already stated as FACT in the context block
+every turn, but the current-events nudge didn't know that.
+**Fix:** clock/date questions are excluded from the search nudge.
+**Lesson:** a guardrail that fires on information we already grounded turns a
+correct answer into a wrong one. Nudges must know what context already
+provides.
+
+### "Let's play some songs" missed the zero-token path
+**Symptom:** fell through to the model, which then produced the stale call.
+**Cause:** "let's" wasn't in the conversational-filler list, so the anchored
+intent patterns never matched.
+**Fix:** added it. The turn now runs as a deterministic command — no model,
+no nudge, no bleed. One filler word was the difference between a free,
+reliable turn and three broken ones.
+
+### Waking took seconds
+**Symptom:** noticeably slower to wake than before.
+**Cause:** while asleep EVERY utterance in the room is transcribed to check
+for the phrase — with whisper-large-v3-turbo, measured at **1.4-2.1s each**.
+The delay was the detector, not the wake logic.
+**Fix:** `wake.fast_stt` — a tiny model does the phrase check in ~0.05s
+(measured 0.27s first call, then ~0); the accurate model takes over the
+moment she's awake.
+**Why accuracy doesn't matter here:** it only has to fuzzy-match two words,
+and the fuzzy matcher already tolerates "hey mira"/"hey myrrh". Same
+principle as the rest of the stack — cheap detector, expensive brain, only
+when earned.
+**Caught while building it:** the first version mutated the SHARED config to
+point at the small model, which would have permanently downgraded her main
+STT. It deep-copies now.
+
+
 ### The ring outlived MYRA and couldn't be killed
 **Symptom:** ring stuck bottom-right after she slept/quit. `pkill -9 -f
 "run.py"` did nothing.

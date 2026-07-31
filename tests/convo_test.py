@@ -274,6 +274,33 @@ def main():
                  if (a.asname or a.name.split(".")[0]) in _top]
     check("no shadowing local imports in run.py", not _shadowed, str(_shadowed))
 
+    print("\n== 7j. no stale tool call bleeding into the next turn ==")
+    # Live regression: asked the time, then asked for music — she re-ran the
+    # SAME web_search for "current time right now" on the music turn, because
+    # a nudged model copies the last tool_call it can see.
+    import core.dialogue as _D
+    prev = {"name": "web_search",
+            "arguments": {"query": "current time right now"}}
+    check("bleed onto an unrelated turn is caught",
+          _D._stale_repeat(prev, "Let's play some songs"))
+    check("the turn it belongs to is NOT caught",
+          not _D._stale_repeat(prev, "what is the time right now"))
+    check("asking again is NOT caught",
+          not _D._stale_repeat(prev, "tell me the time again"))
+
+    print("\n== 7k. clock questions don't trigger a web search ==")
+    # The date and time are stated as FACT in the context block every turn, so
+    # searching for them returned a list of clock websites instead of the time.
+    check("clock question excluded from the search nudge",
+          _D._CLOCK_QUERY.search("what is the time right now") is not None)
+    check("real current-events question still nudges",
+          _D._CLOCK_QUERY.search("what happened in the news today") is None)
+
+    print("\n== 7l. \"let's ...\" still reaches the zero-token path ==")
+    from core.commands import _strip_conversational as _strip
+    check("let's is stripped like other filler",
+          _strip("Let's play some songs.") == "play some songs")
+
     print("\n== 8. memory across 'sessions': facts survive a rebuild ==")
     turn("By the way, my favorite tea is oolong.")
     d2 = build(tmp)

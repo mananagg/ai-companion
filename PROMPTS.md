@@ -12,6 +12,19 @@ link to the code or to [BUGS.md](BUGS.md) where the reasoning lives.
 
 ## 2026-07-30
 
+**"kept repeating time, even after first iteration. Why does this keep
+happening? This bug has been there for a while now."**
+→ Root cause found: a nudged small model copies the last `tool_call` in the
+transcript. `_stale_repeat()` drops calls whose arguments have nothing to do
+with what was just said. Also fixed the two bugs that led into it: clock
+questions triggering a web search, and "let's ..." missing the zero-token
+path.
+
+**"she woke up after few seconds, much more delay than earlier"**
+→ Measured: 1.4-2.1s per utterance to transcribe with whisper-large while
+asleep. Added `wake.fast_stt` (tiny model, ~0.05s) for the phrase check only.
+
+
 **"Why are we using xcode at all for the UI? … Need to kill this current
 ring."**
 → Killed it, and removed the reason it existed: `core/overlay.py` draws the
